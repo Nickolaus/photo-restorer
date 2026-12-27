@@ -7,5 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod buffer;
+pub mod color;
+pub mod stats;
 
 pub use buffer::{Gray8, Gray32, Image, Mask, Rgb8, Rgb32};
