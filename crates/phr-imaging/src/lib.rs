@@ -8,6 +8,7 @@
 
 pub mod buffer;
 pub mod ccl;
+pub mod clahe;
 pub mod color;
 pub mod filter;
 pub mod median;
