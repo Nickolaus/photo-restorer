@@ -1,0 +1,12 @@
+# Tools and tasks (https://mise.jdx.dev): `mise trust && mise install`, then `mise tasks`
+
+[tools]
+rust = { version = "1.100", components = "clippy,rustfmt", profile = "minimal" }
+
+[tasks.test]
+description = "Run the test suite"
+run = "cargo test -q --release --workspace"
+
+[tasks.lint]
+description = "Formatting and clippy (warnings are errors)"
+run = ["cargo fmt --all --check", "cargo clippy -q --workspace --all-targets -- -D warnings"]
