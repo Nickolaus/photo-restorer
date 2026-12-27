@@ -2,4 +2,5 @@
 //! here, except reading the config file and resolving the folders it names.
 #![forbid(unsafe_code)]
 
+pub mod glob;
 pub mod units;
