@@ -8,6 +8,7 @@ pub mod glob;
 pub mod ids;
 pub mod metrics;
 pub mod ports;
+pub mod steps;
 pub mod units;
 
 pub use config::{Config, ConfigError, Steps};
