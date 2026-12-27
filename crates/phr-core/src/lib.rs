@@ -3,4 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod glob;
+pub mod ids;
 pub mod units;
+
+pub use ids::ImageId;
