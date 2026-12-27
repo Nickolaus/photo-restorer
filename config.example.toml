@@ -1,0 +1,140 @@
+# photo-restorer configuration (TOML)
+# Relative paths are relative to this file. The input folder is only ever read.
+# Every option has a default; delete what you don't change. `phr doctor` validates the file.
+
+# Two ways to use it (both can be configured at once):
+#   batch mode : `phr run` processes input_dir (read only) into output_dir
+#   inbox mode : `phr watch` processes whatever is dropped into <inbox.root>/01_inbox
+input_dir = "D:/Scans/Slides"      # folder with the digitized slides (sub-folders included)
+work_dir = "work"                  # caches, dust masks, previews (can be deleted: `phr clean`)
+output_dir = "output"              # restored masters: <name>.tif (16-bit) + <name>.jpg
+review_dir = "review"              # contact sheets: overview_###.jpg and images/<id>.jpg
+manifest_dir = "manifest"          # one JSON per image: parameters, metrics, warnings
+models_dir = "models"
+# originals_backup = "N:/Backup/Slide-Originals" # verified read-only copies of every original
+extensions = [".jpg", ".jpeg", ".tif", ".tiff", ".png"]
+recursive = true
+device = "auto"                    # auto | cuda | cuda:N | cpu
+workers = "auto"                   # images processed in parallel by the CPU stages (auto = half the cores, max 8)
+
+[runtime]                          # GPU runtime: onnxruntime + CUDA/cuDNN/TensorRT (`phr runtime download`)
+# dir = "runtime"                  # default: runtime/ next to phr(.exe), then ./runtime
+tensorrt = true                    # ~2x faster denoising; the first run builds engines (minutes, cached)
+
+[steps.dust]                       # detection of dust, hairs, scratches -> mask
+enabled = true
+reference_long_edge = 6000.0       # pixel sizes below refer to a scan of this long edge
+max_spot_px = 40.0                 # widest speck / hair width (detected at two scales)
+max_length_px = 600.0              # longest hair / scratch
+min_area_px = 4.0
+polarity = "dark"                  # dark | bright | both (bright only for scratched emulsion: highlights look like bright specks)
+k_sigma_dark = 6.0                 # higher = fewer detections
+k_sigma_bright = 8.0               # bright specks are rarer on positives; catchlights must survive
+min_contrast = 0.035
+min_contrast_white = 0.12          # the same on burnt-out white, where single grains look like specks
+texture_ratio = 7.0                # isolation: higher = protect detailed areas more
+max_neighbour_frac = 0.03          # sparsity: lower = protect lettering/foliage more
+max_chroma_shift = 0.10            # dust keeps the background hue; coloured details don't (1 = off)
+max_red_shift = 0.06               # on bright backgrounds dust stays neutral; twigs, blossoms and skin turn reddish (1 = off)
+edge_ratio = 1.5                   # flatness: lower = never touch edges, outlines, lettering
+max_edge_width_ratio = 2.0         # sharpness: reject candidates with edges this much softer than the image's sharpest specks (0 = off)
+edge_width_fallback_px = 6.5       # sharpness limit for images with too few specks to compare (dark scenes; 0 = off)
+max_edge_width_px = 0.0            # sharpness limit for every image, if the scanner's sharpness is known (0 = off; try 4.4)
+dilate_px = 2.0
+max_coverage = 0.02                # warn above 2 % masked area
+max_spots = 300                    # warn above this many spots (usually grain of an overexposed slide)
+protect_faces = true               # in faces only remove unmistakable dust (eyes, teeth look like specks)
+protect_faces_score = 0.75         # face detector confidence for protection
+
+[steps.inpaint]                    # fill the dust mask
+enabled = true
+method = "auto"                    # auto | lama | telea
+telea_max_area_px = 40
+telea_radius = 3
+crop_px = 512
+batch_size = 8
+
+[steps.denoise]                    # grain / noise
+enabled = true
+method = "scunet"                  # scunet | nlmeans | none
+strength_luma = 0.35               # keep some grain for a natural film look
+strength_chroma = 0.85             # remove color noise
+adaptive = true                    # scale both strengths by the measured grain; clean images are not denoised
+noise_floor = 0.005                # measured grain (manifest: denoise.metrics.noise_before.luma) below which nothing is removed
+noise_full = 0.015                 # from here on the strengths above apply fully (linear in between)
+tile_px = 1024                     # at most the model's tile size (1024)
+tile_overlap_px = 64
+half_precision = true
+nlmeans_h = 6.0
+
+[steps.border]                     # trim the scan border: pixels smeared outwards by the scan service, mount slivers
+enabled = true
+max_trim = 0.02                    # deepest band trimmed per edge (share of the long edge); corner smears up to 0.0025 more
+
+[steps.color]                      # fading / color cast / contrast
+enabled = true
+analysis_margin = 0.03
+black_percentile = 0.05
+white_percentile = 99.9
+light_source_percentile = 99.5     # white point when small light sources (candles, lamps) would set it
+levels_mode = "per_channel"        # per_channel removes dye-fading casts; linked = contrast only
+levels_strength = 1.0
+max_gain = 3.0                     # limits very weak channels; all channels reduced alike, balance kept
+neutralize_strength = 1.0              # gray balance: share of the way to neutral
+neutralize_mode = "curve"              # curve = per brightness band (fixes shadow/highlight crossovers); gamma = one gamma per channel
+max_gamma_shift = 0.35                 # gamma mode: limit
+max_cast_shift = 0.5                   # curve mode: largest change per band (log ratio, 0.5 = +65 % / -39 %)
+auto_exposure = true               # brighten too dark / darken washed-out slides (one gamma, never clips)
+exposure_min = 0.30                # median brightness below which a slide counts as too dark ...
+exposure_max = 0.62                # ... above which as washed out; nothing changes in between
+exposure_target = 0.42             # where corrected slides are moved towards
+exposure_strength = 0.7            # share of the way to the target
+max_exposure_shift = 0.4           # exposure gamma stays within 1 +- this
+exposure_p90_min = 0.62            # 90th brightness percentile below this = underexposed subject ...
+exposure_p90_target = 0.72         # ... boosted (linear light, soft shoulder) until it reaches this
+max_exposure_ev = 3.0              # largest boost in stops
+exposure_protect_key = true        # night / stage / silhouette and snow / beach scenes are left as they are
+shadow_lift = 0.5                  # local shadow lift: stops per stop below the start (0 = off); near-black stays dark
+shadow_lift_below_ev = 1.5         # lift starts this many stops below middle gray
+max_shadow_lift_ev = 1.5           # largest lift in stops
+shadow_lift_radius = 0.03          # edge-aware filter window, share of the long edge
+shadow_color_damping = 0.2         # lifted areas lose this share of their color per stop
+shadow_grain_limit = 0.32          # areas whose fine grain (relative, 4096 px view) exceeds this are not lifted; 0 = no check
+saturation = 1.10
+contrast_clahe = 0.0               # 0 = off, 1.0-2.0 gentle local contrast
+gamma = 1.0
+
+[steps.faces]                      # optional AI face restoration (CodeFormer). Can alter identity!
+enabled = false
+fidelity = 0.7                     # 0 = strongest restoration ... 1 = closest to original
+blend = 0.8
+score_threshold = 0.75
+min_face_px = 48.0
+max_face_px = 700.0
+max_faces = 20
+detect_max_edge = 2048
+
+[steps.export]
+tiff16 = true
+jpeg = true
+jpeg_quality = 92
+copy_metadata = true               # EXIF/XMP/IPTC from the original (needs exiftool)
+preserve_structure = true
+
+# Per-batch / per-image overrides, applied in order (glob on the path relative to input_dir).
+# [[overrides]]
+# match = "Box 07/*"               # e.g. an Agfachrome box with a strong magenta cast
+# steps = { color = { max_cast_shift = 0.7, saturation = 1.2 } }
+# [[overrides]]
+# match = "Box 12/Wedding*"
+# steps = { faces = { enabled = true } }
+
+[review]
+per_sheet = 12
+thumb_px = 560
+
+[inbox]                            # `phr watch`: 01_inbox -> 02_processing -> 03_outbox (+ 04_review, 05_originals, 99_failed)
+# root = "N:/Photo-Restore"        # work/review/output folders above are ignored in inbox mode
+stable_seconds = 30.0              # a file must be unchanged this long before it is taken (copy in progress)
+poll_seconds = 30.0                # how often the inbox is checked (polling works on NAS/SMB shares)
+max_per_cycle = 200
