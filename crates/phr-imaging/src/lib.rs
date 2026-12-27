@@ -14,5 +14,6 @@ pub mod median;
 pub mod morph;
 pub mod resize;
 pub mod stats;
+pub mod telea;
 
 pub use buffer::{Gray8, Gray32, Image, Mask, Rgb8, Rgb32};
