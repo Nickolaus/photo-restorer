@@ -1,0 +1,23 @@
+# Rust build output, portable folder
+target/
+dist/
+
+# GPU runtime and model files: downloaded or built locally, never committed
+runtime/
+models/*
+
+# personal config, run artefacts and private slides
+config.toml
+work/
+output/
+review/
+manifest/
+testdata/*
+*.tmp
+
+# Python caches
+__pycache__/
+*.py[oc]
+
+# local mise overrides
+mise.local.toml

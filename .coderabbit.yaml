@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  profile: assertive
+  path_filters:
+    - "!**/*.lock"
+  path_instructions:
+    - path: "crates/**/*.rs"
+      instructions: >-
+        Image processing for irreplaceable family photos. Look for logic errors first: wrong border
+        handling, off-by-one indices, integer overflow, NaN handling, panics on tiny or empty
+        images, and results that depend on thread scheduling. Input files must never be modified.
