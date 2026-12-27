@@ -11,6 +11,7 @@ pub mod ccl;
 pub mod color;
 pub mod filter;
 pub mod median;
+pub mod morph;
 pub mod resize;
 pub mod stats;
 
