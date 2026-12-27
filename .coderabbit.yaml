@@ -1,6 +1,11 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 reviews:
   profile: assertive
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    # 0: never pause, so every push of a long review round is checked
+    auto_pause_after_reviewed_commits: 0
   path_filters:
     - "!**/*.lock"
   path_instructions:
