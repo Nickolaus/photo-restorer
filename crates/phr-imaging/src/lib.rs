@@ -11,6 +11,7 @@ pub mod ccl;
 pub mod clahe;
 pub mod color;
 pub mod filter;
+pub mod geometry;
 pub mod median;
 pub mod morph;
 pub mod nlmeans;
