@@ -13,6 +13,7 @@ pub mod color;
 pub mod filter;
 pub mod median;
 pub mod morph;
+pub mod nlmeans;
 pub mod resize;
 pub mod stats;
 pub mod telea;
