@@ -1,7 +1,7 @@
 //! Behaviour of the restoration steps on synthetic images.
 
-use phr_core::config::{DustParams, Polarity};
-use phr_core::steps::dust;
+use phr_core::config::{BorderParams, DustParams, Polarity};
+use phr_core::steps::{border, dust};
 use phr_core::units::RefPx;
 use phr_imaging::buffer::{Mask, Rgb8, Rgb32};
 use phr_imaging::ccl::connected_components;
@@ -467,4 +467,852 @@ fn dust_detection_survives_tiny_images() {
         let (m, _, _) = dust::detect(&img, &DustParams::default(), Some(&protect));
         assert_eq!((m.dims(), m.any()), ((w, h), false));
     }
+}
+
+fn grainy_scan(w: usize, h: usize, seed: u64) -> Rgb32 {
+    grainy_scan_sigma(w, h, seed, 0.012)
+}
+
+/// A grainy 8-bit scan (values on the 1/255 grid, as from a JPEG) with gentle structure.
+fn grainy_scan_sigma(w: usize, h: usize, seed: u64, sigma: f64) -> Rgb32 {
+    let mut rng = Rng(seed);
+    let mut img = Rgb32::from_fn(w, h, |x, y| {
+        let v = 0.35 + 0.1 * ((x as f32 / 97.0).sin() * (y as f32 / 131.0).cos());
+        [v, v * 0.95, v * 1.05]
+    });
+    for v in img.as_mut_slice() {
+        *v = ((*v + (sigma * rng.normal()) as f32).clamp(0.0, 1.0) * 255.0).round() / 255.0;
+    }
+    img
+}
+
+fn border_params() -> BorderParams {
+    BorderParams {
+        max_trim: 0.1,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_smeared_scan_border_near_a_corner_is_trimmed() {
+    // the scan service filled a 40 px gap near the top-left corner by smearing the outermost
+    // picture column outwards: every row of the band repeats one value
+    let mut img = grainy_scan(1200, 900, 3);
+    for y in 0..260 {
+        let px = img.px(40, y);
+        for x in 0..40 {
+            img.set_px(x, y, px);
+        }
+    }
+    let (trim, m, w) = border::detect(&img, &border_params());
+    assert!((40..=46).contains(&trim.left), "{m:?} {w:?}");
+    assert_eq!((trim.top, trim.right, trim.bottom), (0, 0, 0), "{m:?}");
+    assert_eq!(
+        border::Trim::apply(&trim, &img).dims(),
+        (1200 - trim.left, 900)
+    );
+}
+
+#[test]
+fn clean_and_clipped_edges_are_not_trimmed() {
+    let (trim, m, _) = border::detect(&grainy_scan(1200, 900, 4), &border_params());
+    assert!(trim.is_empty(), "grain alone: {m:?}");
+    // burnt-out sky along the top: pure white repeats, but it is picture
+    let mut img = grainy_scan(1200, 900, 5);
+    for y in 0..120 {
+        for x in 0..1200 {
+            img.set_px(x, y, [1.0; 3]);
+        }
+    }
+    let (trim, m, _) = border::detect(&img, &border_params());
+    assert!(trim.is_empty(), "clipped white: {m:?}");
+}
+
+/// A band that starts `strip` lines from the top edge of a long scan (9100 px, so the smoothing
+/// window is 10 lines, as wide as a real outer strip) and fades out as on real scans: the share of
+/// each line copied from the one below is a short strong stretch, a quick fade and a weak tail.
+fn fading_band(strip: usize) -> (border::Trim, border::BorderMetrics) {
+    let (w, h) = (9100, 600);
+    let mut img = grainy_scan_sigma(w, h, 35, 0.004);
+    let mut rng = Rng(36);
+    let copied = |k: usize| match k {
+        0..6 => 0.6,
+        6..9 => 0.35,
+        _ => 0.15,
+    };
+    for y in (strip..strip + 24).rev() {
+        let p = copied(y - strip);
+        for x in 0..w {
+            if rng.next() < p {
+                let px = img.px(x, y + 1);
+                img.set_px(x, y, px);
+            }
+        }
+    }
+    let (trim, m, _) = border::detect(&img, &BorderParams::default());
+    (trim, m)
+}
+
+#[test]
+fn a_fading_band_behind_an_outer_strip_is_trimmed() {
+    // the outermost 13 lines repeat like picture: the band is compared with its own lines, not
+    // with the strip's
+    let (trim, m) = fading_band(13);
+    assert!((22..=34).contains(&trim.top), "{m:?}");
+    assert_eq!((trim.bottom, trim.left, trim.right), (0, 0, 0), "{m:?}");
+}
+
+#[test]
+fn a_fading_stretch_of_repeats_deeper_in_is_no_band() {
+    // the same stretch 40 lines in (beyond three windows) is flat picture parallel to the edge
+    let (trim, m) = fading_band(40);
+    assert!(trim.is_empty(), "{m:?}");
+}
+
+#[test]
+fn a_stretch_of_repeats_behind_the_band_and_some_picture_is_no_band() {
+    // a small scan (3400 px: the comparison window is at its floor of 5 lines): a 12-line smear
+    // along the top, 12 lines of picture, then 12 lines of flat picture parallel to the edge (a
+    // dark stripe) that repeat far more than the picture and end sharply
+    let (w, h) = (3400, 600);
+    let mut img = grainy_scan_sigma(w, h, 37, 0.004);
+    let mut rng = Rng(38);
+    for y in (24..36).rev() {
+        for x in 0..w {
+            if rng.next() < 0.7 {
+                let px = img.px(x, y + 1);
+                img.set_px(x, y, px);
+            }
+        }
+    }
+    for y in (0..12).rev() {
+        for x in 0..w {
+            let px = img.px(x, y + 1);
+            img.set_px(x, y, px);
+        }
+    }
+    let (trim, m, _) = border::detect(&img, &BorderParams::default());
+    assert!((12..=16).contains(&trim.top), "{m:?}");
+    assert_eq!((trim.bottom, trim.left, trim.right), (0, 0, 0), "{m:?}");
+}
+
+#[test]
+fn a_band_that_dips_for_a_few_lines_is_trimmed_to_its_end() {
+    // a staircase: an 18-line smear, 6 lines of picture where its steps meet, 12 more smeared
+    // lines; the second stretch starts beyond an outer strip's depth but continues the band
+    let (w, h) = (3400, 600);
+    let mut img = grainy_scan_sigma(w, h, 39, 0.004);
+    for rows in [24..36, 0..18] {
+        for y in rows.rev() {
+            for x in 0..w {
+                let px = img.px(x, y + 1);
+                img.set_px(x, y, px);
+            }
+        }
+    }
+    let (trim, m, _) = border::detect(&img, &BorderParams::default());
+    assert!((36..=40).contains(&trim.top), "{m:?}");
+    assert_eq!((trim.bottom, trim.left, trim.right), (0, 0, 0), "{m:?}");
+}
+
+#[test]
+fn a_few_duplicated_lines_behind_an_outer_strip_are_no_band() {
+    // two lines 15 lines in repeat the line below them in full: too short a stretch to be a band
+    let mut img = grainy_scan_sigma(9100, 600, 35, 0.004);
+    for y in [16, 15] {
+        for x in 0..9100 {
+            let px = img.px(x, y + 1);
+            img.set_px(x, y, px);
+        }
+    }
+    let (trim, m, _) = border::detect(&img, &BorderParams::default());
+    assert!(trim.is_empty(), "{m:?}");
+}
+
+#[test]
+fn near_white_sky_is_not_cut_at_the_limit() {
+    // a hazy sky just below clipping: nearly every pixel repeats its neighbour, all the way past
+    // the limit, as a band deeper than the limit would
+    let mut img = grainy_scan(1200, 900, 33);
+    let mut rng = Rng(34);
+    for y in 0..400 {
+        for x in 0..1200 {
+            let v = if rng.next() < 0.03 { 252.0 } else { 251.0 } / 255.0;
+            img.set_px(x, y, [v; 3]);
+        }
+    }
+    let (trim, m, w) = border::detect(&img, &border_params());
+    // not cut at the limit (120 px); the outermost lines repeat as a one-line seam does, which
+    // takes at most the smoothing window
+    assert!(trim.top <= 5, "{m:?}");
+    assert_eq!((trim.bottom, trim.left, trim.right), (0, 0, 0), "{m:?}");
+    assert!(w.is_empty(), "{w:?}");
+}
+
+#[test]
+fn near_white_sky_that_ends_at_a_contour_is_no_band() {
+    // a small scan (3400 px): hazy sky just below clipping along the top repeats nearly every
+    // pixel and ends sharply at the first picture contour, 40 lines in (short of the limit)
+    let (w, h) = (3400, 600);
+    let mut img = grainy_scan_sigma(w, h, 41, 0.004);
+    let mut rng = Rng(42);
+    for y in 0..40 {
+        for x in 0..w {
+            let v = if rng.next() < 0.03 { 252.0 } else { 251.0 } / 255.0;
+            img.set_px(x, y, [v; 3]);
+        }
+    }
+    let (trim, m, warnings) = border::detect(&img, &BorderParams::default());
+    // the outermost lines repeat as a one-line seam does, which takes at most the smoothing window
+    assert!(trim.top <= 5, "{m:?}");
+    assert_eq!((trim.bottom, trim.left, trim.right), (0, 0, 0), "{m:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn near_white_sky_next_to_a_band_is_no_corner_smear() {
+    // a small scan (3400 px): a 30-line smear along the top; in the top-left corner, hazy sky
+    // just below clipping reaches 40 lines deeper and repeats like corner smear
+    let (w, h) = (3400, 1200);
+    let mut img = grainy_scan(w, h, 43);
+    let mut rng = Rng(44);
+    for y in 30..70 {
+        for x in 100..160 {
+            let v = if rng.next() < 0.03 { 252.0 } else { 251.0 } / 255.0;
+            img.set_px(x, y, [v; 3]);
+        }
+    }
+    for y in (0..30).rev() {
+        for x in 0..w {
+            let px = img.px(x, y + 1);
+            img.set_px(x, y, px);
+        }
+    }
+    let (trim, m, _) = border::detect(&img, &BorderParams::default());
+    assert!((30..=36).contains(&trim.top), "{m:?}");
+    assert_eq!((trim.bottom, trim.left, trim.right), (0, 0, 0), "{m:?}");
+}
+
+#[test]
+fn a_smeared_band_inside_burnt_out_white_is_trimmed() {
+    // the bottom of the slide is burnt out (no level of its own there); the scan service's green
+    // stair band near the corner sits inside it
+    let mut img = grainy_scan(1200, 900, 6);
+    for y in 600..900 {
+        for x in 0..1200 {
+            img.set_px(x, y, [1.0; 3]);
+        }
+    }
+    let mut rng = Rng(8);
+    for x in 900..1200 {
+        // smeared along y, but varying along x like the picture it was smeared from
+        let g = 0.4 + 0.3 * rng.next() as f32;
+        let v = [0.3, g, 0.8 * g].map(|c| (c * 255.0).round() / 255.0);
+        for y in 865..900 {
+            img.set_px(x, y, v);
+        }
+    }
+    let (trim, m, w) = border::detect(&img, &border_params());
+    assert!((35..=41).contains(&trim.bottom), "{m:?} {w:?}");
+    assert_eq!((trim.top, trim.left, trim.right), (0, 0, 0), "{m:?}");
+}
+
+/// Copy column `src` over columns `0..src` in rows `y0..y1`: the scan service's smear.
+fn smear_left(img: &mut Rgb32, src: usize, y0: usize, y1: usize) {
+    for y in y0..y1 {
+        let px = img.px(src, y);
+        for x in 0..src {
+            img.set_px(x, y, px);
+        }
+    }
+}
+
+#[test]
+fn a_stepped_band_is_trimmed_to_its_deepest_step() {
+    let mut img = grainy_scan(1200, 900, 11);
+    smear_left(&mut img, 60, 0, 100);
+    smear_left(&mut img, 35, 100, 250);
+    let (trim, m, _) = border::detect(&img, &border_params());
+    assert!((60..=66).contains(&trim.left), "{m:?}");
+    assert_eq!((trim.top, trim.bottom, trim.right), (0, 0, 0), "{m:?}");
+}
+
+#[test]
+fn a_black_mount_sliver_is_trimmed() {
+    let mut img = grainy_scan(1200, 900, 12);
+    for y in 0..20 {
+        for x in 0..300 {
+            img.set_px(x, y, [7.0 / 255.0; 3]);
+        }
+    }
+    let (trim, m, _) = border::detect(&img, &border_params());
+    assert!((20..=26).contains(&trim.top), "{m:?}");
+    assert_eq!((trim.bottom, trim.left, trim.right), (0, 0, 0), "{m:?}");
+}
+
+#[test]
+fn vignetting_is_no_band() {
+    // the picture darkens gradually towards the edge (lens falloff): no repeats, no trim
+    let mut img = grainy_scan(1200, 900, 13);
+    for y in 0..900 {
+        for x in 0..1200 {
+            let e = x.min(y).min(1199 - x).min(899 - y) as f32;
+            let f = 0.4 + 0.6 * (e / 150.0).min(1.0);
+            let p = img.px(x, y).map(|c| (c * f * 255.0).round() / 255.0);
+            img.set_px(x, y, p);
+        }
+    }
+    let (trim, m, _) = border::detect(&img, &border_params());
+    assert!(trim.is_empty(), "{m:?}");
+}
+
+#[test]
+fn a_band_deeper_than_the_limit_is_cut_at_the_limit_with_a_warning() {
+    let mut img = grainy_scan(1200, 900, 14);
+    smear_left(&mut img, 150, 0, 900);
+    let (trim, m, w) = border::detect(&img, &border_params());
+    assert_eq!(trim.left, 120, "{m:?}"); // max_trim 0.1 of 1200
+    assert!(
+        w.iter().any(|w| w.contains("left edge reaches the limit")),
+        "{w:?}"
+    );
+}
+
+#[test]
+fn a_band_does_not_make_the_neighbouring_edges_trim() {
+    // fine grain: the band's copied columns repeat along the top and bottom edges too
+    for seed in [15, 16, 17] {
+        let mut img = grainy_scan_sigma(1200, 900, seed, 0.003);
+        smear_left(&mut img, 40, 0, 900);
+        let (trim, m, _) = border::detect(&img, &border_params());
+        assert!((40..=46).contains(&trim.left), "{m:?}");
+        assert_eq!((trim.top, trim.bottom, trim.right), (0, 0, 0), "{m:?}");
+    }
+}
+
+#[test]
+fn a_copied_outermost_line_is_trimmed_exactly() {
+    let mut img = grainy_scan(1200, 900, 18);
+    for x in 0..1200 {
+        let px = img.px(x, 1);
+        img.set_px(x, 0, px);
+    }
+    let (trim, m, _) = border::detect(&img, &border_params());
+    assert_eq!(
+        trim,
+        border::Trim {
+            top: 1,
+            ..Default::default()
+        },
+        "{m:?}"
+    );
+}
+
+#[test]
+fn border_detection_survives_tiny_images_and_absurd_limits() {
+    for (w, h) in [(1, 1), (10, 10), (50, 3000), (3000, 50)] {
+        let img = grainy_scan(w, h, 19);
+        for t in [f64::INFINITY, f64::NAN, -1.0, 1e300, 0.5] {
+            let p = BorderParams {
+                max_trim: t,
+                ..Default::default()
+            };
+            let (trim, m, _) = border::detect(&img, &p);
+            assert!(
+                m.size_after[0] > 0 && m.size_after[1] > 0,
+                "{w}x{h} {t}: {trim:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cropping_in_place_matches_cropping_a_copy() {
+    let img = grainy_scan(300, 200, 20);
+    let t = border::Trim {
+        top: 3,
+        bottom: 7,
+        left: 11,
+        right: 2,
+    };
+    let a = t.apply(&img);
+    let b = t.apply_owned(img);
+    assert_eq!(a.dims(), (287, 190));
+    assert_eq!(a, b);
+}
+
+/// Smear row `y` of the left edge `depth` px deep (the scan service's fill).
+fn smear_row_left(img: &mut Rgb32, y: usize, depth: usize) {
+    let px = img.px(depth, y);
+    for x in 0..depth {
+        img.set_px(x, y, px);
+    }
+}
+
+fn corner_on<'a>(m: &'a border::BorderMetrics, edge: &str) -> Vec<&'a border::CornerMetrics> {
+    m.corners.iter().filter(|c| c.edge == edge).collect()
+}
+
+#[test]
+fn a_thin_smear_wedge_in_a_corner_extends_the_trim() {
+    // 15 rows reaching ~110 px deep: too narrow to move the band's segment, but smeared
+    let mut img = grainy_scan(1200, 900, 30);
+    for y in 0..900 {
+        smear_row_left(&mut img, y, 30 + y.saturating_sub(885) * 6);
+    }
+    let (trim, m, w) = border::detect(&img, &border_params());
+    assert!((30..=37).contains(&m.band_px.left), "{m:?}");
+    assert!((95..=124).contains(&trim.left), "{m:?} {w:?}");
+    assert_eq!((trim.top, trim.bottom, trim.right), (0, 0, 0), "{m:?}");
+    let c = corner_on(&m, "left");
+    assert_eq!(c.len(), 1, "{m:?}");
+    assert_eq!((c[0].corner, c[0].skipped), ("bottom-left", None));
+}
+
+#[test]
+fn a_stair_fringe_beside_burnt_out_white_extends_the_trim() {
+    let mut img = grainy_scan(1200, 900, 31);
+    for y in 600..900 {
+        for x in 0..1200 {
+            img.set_px(x, y, [1.0; 3]);
+        }
+    }
+    let mut rng = Rng(32);
+    // the band along the bottom-right half, smeared along y, varying along x ...
+    for x in 600..1200 {
+        let g = 0.4 + 0.3 * rng.next() as f32;
+        let v = [0.3, g, 0.8 * g].map(|c| (c * 255.0).round() / 255.0);
+        for y in 865..900 {
+            img.set_px(x, y, v);
+        }
+    }
+    // ... and two narrow, flat steps beside the corner reaching deeper
+    let steps = [(1180, 1190, 60, 0.5f32), (1190, 1200, 85, 0.55)];
+    for (x0, x1, depth, g) in steps {
+        let v = [0.3, g, 0.8 * g].map(|c| (c * 255.0).round() / 255.0);
+        for x in x0..x1 {
+            for y in 900 - depth..900 {
+                img.set_px(x, y, v);
+            }
+        }
+    }
+    let (trim, m, w) = border::detect(&img, &border_params());
+    assert!((35..=41).contains(&m.band_px.bottom), "{m:?}");
+    // every step is cut off, by the bottom trim or (the deepest, narrowest one) by the right one
+    for (x0, _, depth, _) in steps {
+        assert!(
+            trim.bottom >= depth || trim.right >= 1200 - x0,
+            "step at x {x0}: {m:?} {w:?}"
+        );
+    }
+    assert!(trim.bottom <= 124 && trim.right <= 124, "{m:?}");
+    assert_eq!((trim.top, trim.left), (0, 0), "{m:?}");
+}
+
+#[test]
+fn flat_dark_or_gradient_picture_in_a_corner_is_left_alone() {
+    // the picture in the corner is as smooth as smear, deep beyond the band: no smear but picture
+    let flat = |_: usize| 7.0f32 / 255.0;
+    // one 8-bit step every 7 px: smooth, but repeating less than a smeared band
+    let gradient = |x: usize| (13 + x / 7) as f32 / 255.0;
+    for (seed, f) in [(33, &flat as &dyn Fn(usize) -> f32), (34, &gradient)] {
+        let mut img = grainy_scan(1200, 900, seed);
+        for y in 700..860 {
+            for x in 0..300 {
+                img.set_px(x, y, [f(x); 3]);
+            }
+        }
+        for y in 0..900 {
+            smear_row_left(&mut img, y, 30);
+        }
+        let (trim, m, w) = border::detect(&img, &border_params());
+        assert_eq!(trim, m.band_px, "{m:?} {w:?}");
+        assert!((30..=33).contains(&trim.left), "{m:?}");
+        let left = corner_on(&m, "left");
+        assert!(
+            !left.is_empty() && left.iter().all(|c| c.skipped == Some("flat")),
+            "{m:?}"
+        );
+    }
+}
+
+#[test]
+fn copied_outer_lines_do_not_cut_into_a_flat_patch_below_them() {
+    // a narrow flat patch of picture in the corner touches the copied lines: no smear
+    for copied in [1, 2] {
+        let mut img = grainy_scan(1200, 900, 30);
+        for y in 0..70 {
+            for x in 30..35 {
+                img.set_px(x, y, [0.3; 3]);
+            }
+        }
+        for y in 0..copied {
+            for x in 0..1200 {
+                let px = img.px(x, copied);
+                img.set_px(x, y, px);
+            }
+        }
+        let (trim, m, w) = border::detect(&img, &border_params());
+        assert_eq!(trim.top, copied, "{m:?} {w:?}");
+    }
+}
+
+#[test]
+fn a_flat_patch_away_from_the_corners_is_left_alone() {
+    let mut img = grainy_scan(1200, 900, 35);
+    for y in 420..440 {
+        for x in 0..200 {
+            img.set_px(x, y, [0.3; 3]);
+        }
+    }
+    for y in 0..900 {
+        smear_row_left(&mut img, y, 30);
+    }
+    let (trim, m, w) = border::detect(&img, &border_params());
+    assert_eq!(trim, m.band_px, "{m:?} {w:?}");
+    assert!((30..=33).contains(&trim.left), "{m:?}");
+}
+
+#[test]
+fn a_corner_smear_without_a_band_is_left_alone() {
+    // only the wedge, no band along the edge: the corner pass needs a band to start from
+    let mut img = grainy_scan(1200, 900, 36);
+    for y in 890..900 {
+        smear_row_left(&mut img, y, 6 * (y - 889));
+    }
+    let (trim, m, _) = border::detect(&img, &border_params());
+    assert_eq!(trim.left, 0, "{m:?}");
+    assert!(m.corners.is_empty(), "{m:?}");
+}
+
+#[test]
+fn a_corner_smear_spreading_into_the_picture_further_in_is_reported_not_flat() {
+    // a wide wedge reaching through the picture the corner is compared with: that picture then
+    // looks smeared, but the smear is joined to the band and the rest of it is picture
+    let mut img = grainy_scan(1200, 4000, 38);
+    for y in 0..4000usize {
+        let depth = 30 + y.saturating_sub(3940) * 6;
+        smear_row_left(&mut img, y, depth.min(1100));
+    }
+    let p = BorderParams {
+        max_trim: 0.05,
+        ..Default::default()
+    };
+    let (trim, m, w) = border::detect(&img, &p);
+    assert_eq!(trim, m.band_px, "{m:?}");
+    let c = corner_on(&m, "left");
+    assert_eq!(c.len(), 1, "{m:?}");
+    assert_eq!((c[0].corner, c[0].skipped), ("bottom-left", Some("deep")));
+    assert!(w.iter().any(|w| w.contains("bottom-left")), "{w:?}");
+}
+
+/// A tall scan (on small ones the reach and the picture compared with lie too close together)
+/// with a band along the left edge and a smear wedge in its bottom-left corner that reaches beyond
+/// the reach, a little way into the picture the corner is compared with.
+fn wedge_beyond_the_reach() -> (Rgb32, BorderParams) {
+    let mut img = grainy_scan(1200, 4000, 37);
+    for y in 0..4000usize {
+        let depth = 30 + y.saturating_sub(3930) * 3;
+        if y > 3930 {
+            // keep neighbouring wedge rows apart: each is flat along the bottom edge, so a few
+            // equal ones by chance make a band there whose corner pass cuts the wedge rows away
+            // (then nothing is left for the left edge to report: see
+            // `one_corner_smear_is_cut_by_one_edge_only`)
+            let (a, b) = (img.px(depth, y), img.px(depth - 3, y - 1));
+            let luma = |p: [f32; 3]| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+            if (luma(a) - luma(b)).abs() < 2.0 / 255.0 {
+                img.set_px(depth, y, b.map(|c| c + 4.0 / 255.0));
+            }
+        }
+        smear_row_left(&mut img, y, depth);
+    }
+    let p = BorderParams {
+        max_trim: 0.05,
+        ..Default::default()
+    };
+    (img, p)
+}
+
+#[test]
+fn a_corner_smear_beyond_the_reach_is_reported_not_trimmed() {
+    let (img, p) = wedge_beyond_the_reach();
+    let (trim, m, w) = border::detect(&img, &p);
+    assert_eq!(trim, m.band_px, "{m:?}");
+    assert!((30..=36).contains(&trim.left), "{m:?}");
+    let c = corner_on(&m, "left");
+    assert_eq!(c.len(), 1, "{m:?}");
+    assert_eq!((c[0].corner, c[0].skipped), ("bottom-left", Some("deep")));
+    assert!(
+        w.iter()
+            .any(|w| w.contains("left edge near the bottom-left corner")),
+        "{w:?}"
+    );
+}
+
+#[test]
+fn a_flat_patch_beside_a_smear_beyond_the_reach_keeps_the_corner_flat() {
+    // a flat patch apart from the wedge, in the picture the corner is compared with: that
+    // picture's smeared area is mostly the patch, not the wedge, so the corner is flat picture
+    let (mut img, p) = wedge_beyond_the_reach();
+    for y in 3690..3690 + 28 {
+        for x in 220..280 {
+            img.set_px(x, y, [0.3; 3]);
+        }
+    }
+    let (trim, m, w) = border::detect(&img, &p);
+    assert_eq!(trim, m.band_px, "{m:?}");
+    let c = corner_on(&m, "left");
+    assert_eq!(c.len(), 1, "{m:?}");
+    assert_eq!((c[0].corner, c[0].skipped), ("bottom-left", Some("flat")));
+    assert!(w.is_empty(), "{w:?}");
+}
+
+#[test]
+fn the_neighbouring_band_does_not_count_as_corner_smear() {
+    // the left band's copied pixels lie side by side along the bottom edge's corner
+    let mut img = grainy_scan(1200, 900, 38);
+    for y in 0..900 {
+        smear_row_left(&mut img, y, 100);
+    }
+    for x in 0..1200 {
+        let px = img.px(x, 860);
+        for y in 860..900 {
+            img.set_px(x, y, px);
+        }
+    }
+    let (trim, m, w) = border::detect(&img, &border_params());
+    assert!((40..=43).contains(&trim.bottom), "{m:?} {w:?}");
+    assert!(corner_on(&m, "bottom").is_empty(), "{m:?}");
+}
+
+#[test]
+fn the_band_opposite_does_not_count_as_corner_smear_on_a_narrow_scan() {
+    // so narrow that both corner windows of the top edge span its whole width: the band on the
+    // right, already cut off, lies in the top-left window too (it pauses where the corner is
+    // compared with the picture)
+    let mut img = grainy_scan(700, 10000, 41);
+    for y in (0..210).chain(430..1000) {
+        let px = img.px(599, y);
+        for x in 600..700 {
+            img.set_px(x, y, px);
+        }
+    }
+    for x in 0..700 {
+        let px = img.px(x, 30);
+        for y in 0..30 {
+            img.set_px(x, y, px);
+        }
+    }
+    let (trim, m, w) = border::detect(&img, &BorderParams::default());
+    assert!((100..=110).contains(&trim.right), "{m:?} {w:?}");
+    assert!((30..=40).contains(&trim.top), "{m:?} {w:?}");
+}
+
+#[test]
+fn a_band_cut_at_the_limit_gets_no_corner_pass() {
+    // the band's real depth is unknown beyond the limit: its corners say nothing about it
+    for depth in [203, 206, 207, 208, 212] {
+        let mut img = grainy_scan(1200, 4000, 39);
+        for y in 0..4000 {
+            smear_row_left(&mut img, y, depth);
+        }
+        let p = BorderParams {
+            max_trim: 0.05,
+            ..Default::default()
+        };
+        let (trim, m, w) = border::detect(&img, &p);
+        assert!(trim.left <= 200, "{depth}: {m:?}");
+        assert!(corner_on(&m, "left").is_empty(), "{depth}: {m:?}");
+        assert!(w.iter().any(|w| w.contains("left edge reaches the limit")));
+    }
+}
+
+#[test]
+fn one_corner_smear_is_cut_by_one_edge_only() {
+    // A wedge's rows are flat along the bottom edge; by chance some repeat each other and make a
+    // small band there, whose corner pass cuts all wedge rows. The left edge must then not trim
+    // the same wedge a second time, deeper and along the whole height.
+    let mut both = 0;
+    for seed in 100..112 {
+        let mut img = grainy_scan(1200, 4000, seed);
+        for y in 0..4000usize {
+            smear_row_left(&mut img, y, 30 + y.saturating_sub(3930) * 3);
+        }
+        let p = BorderParams {
+            max_trim: 0.05,
+            ..Default::default()
+        };
+        let (trim, m, _) = border::detect(&img, &p);
+        if trim.bottom >= 70 {
+            both += 1;
+            assert_eq!(trim.left, m.band_px.left, "seed {seed}: {m:?}");
+        } else {
+            assert!(
+                trim.left == m.band_px.left || trim.left >= 200,
+                "seed {seed}: {m:?}"
+            );
+        }
+    }
+    assert!(both > 0, "no seed made the bottom edge cut the wedge");
+}
+
+#[test]
+fn a_band_deeper_than_the_limit_does_not_make_the_neighbouring_edges_trim() {
+    // its lines continue beyond the trim into the neighbours' corners
+    for (depth, seed, top) in [(240, 40, 0), (260, 41, 0), (320, 42, 0), (260, 43, 40)] {
+        let mut img = grainy_scan(1200, 4000, seed);
+        for x in 0..1200 {
+            let px = img.px(x, top);
+            for y in 0..top {
+                img.set_px(x, y, px);
+            }
+        }
+        for y in 0..4000 {
+            smear_row_left(&mut img, y, depth);
+        }
+        let p = BorderParams {
+            max_trim: 0.05,
+            ..Default::default()
+        };
+        let (trim, m, _) = border::detect(&img, &p);
+        assert_eq!(trim.left, 200, "{depth}: {m:?}");
+        assert_eq!((trim.bottom, trim.right), (0, 0), "{depth}: {m:?}");
+        if top == 0 {
+            assert_eq!(trim.top, 0, "{depth}: {m:?}");
+        } else {
+            assert!((top..=top + 4).contains(&trim.top), "{depth}: {m:?}");
+            assert!(m.corners.is_empty(), "{depth}: {m:?}");
+        }
+    }
+}
+
+#[test]
+fn flat_areas_beside_a_band_deeper_than_the_limit_do_not_hide_the_neighbours() {
+    let p = BorderParams {
+        max_trim: 0.05,
+        ..Default::default()
+    };
+    // black picture repeats as far in as it goes, but it is no part of the band
+    let mut img = grainy_scan(2400, 4000, 50);
+    for x in 250..550 {
+        let px = img.px(x, 60);
+        for y in 0..60 {
+            img.set_px(x, y, px);
+        }
+    }
+    for y in 1000..1250 {
+        for x in 0..1800 {
+            img.set_px(x, y, [0.0; 3]);
+        }
+    }
+    for y in 0..4000 {
+        smear_row_left(&mut img, y, 240);
+    }
+    let (trim, m, _) = border::detect(&img, &p);
+    assert_eq!(trim.left, 200, "{m:?}");
+    assert!(
+        (60..=64).contains(&trim.top),
+        "the top band is found: {m:?}"
+    );
+    assert_eq!((trim.bottom, trim.right), (0, 0), "{m:?}");
+
+    // deep bands on both sides and a flat grey area across the whole width: the neighbours keep
+    // enough of their length, no false top or bottom trim
+    let mut img = grainy_scan(1200, 4000, 51);
+    for y in 2000..2300 {
+        for x in 0..1200 {
+            img.set_px(x, y, [0.3; 3]);
+        }
+    }
+    for y in 0..4000 {
+        smear_row_left(&mut img, y, 240);
+        let px = img.px(1200 - 241, y);
+        for x in 1200 - 240..1200 {
+            img.set_px(x, y, px);
+        }
+    }
+    let (trim, m, _) = border::detect(&img, &p);
+    assert_eq!((trim.left, trim.right), (200, 200), "{m:?}");
+    assert_eq!((trim.top, trim.bottom), (0, 0), "{m:?}");
+}
+
+#[test]
+fn a_noisy_corner_smear_on_a_small_scan_extends_the_trim() {
+    // On a small scan the wedge is only a few pixels deep and wide, and as in real scaled-down
+    // ones only about 7 in 10 pixels repeat their neighbour. The runs that mark smear are then
+    // at their floor (4): the reference lengths (6 across, 8 along) miss this wedge.
+    let mut img = grainy_scan(1200, 900, 52);
+    let mut rng = Rng(53);
+    for y in 0..900 {
+        smear_row_left(&mut img, y, 30);
+    }
+    for y in 860..900 {
+        let depth = 30 + (y - 860) * 2;
+        for x in (0..depth).rev() {
+            if rng.next() < 0.7 {
+                let px = img.px(x + 1, y);
+                img.set_px(x, y, px);
+            }
+        }
+    }
+    let (trim, m, w) = border::detect(&img, &border_params());
+    assert!((30..=37).contains(&m.band_px.left), "{m:?}");
+    assert!((70..=120).contains(&trim.left), "{m:?} {w:?}");
+}
+
+#[test]
+fn copied_lines_are_not_trimmed_beyond_the_limit() {
+    let mut img = grainy_scan(1200, 900, 21);
+    for y in 0..4 {
+        for x in 0..1200 {
+            let px = img.px(x, 4);
+            img.set_px(x, y, px);
+        }
+    }
+    let p = BorderParams {
+        max_trim: 0.002, // 2 px
+        ..Default::default()
+    };
+    assert_eq!(border::detect(&img, &p).0.top, 2);
+}
+
+#[test]
+fn flat_white_or_black_edges_are_not_a_copied_line() {
+    for v in [0.0, 251.0 / 255.0] {
+        let img = Rgb32::filled(1200, 900, [v; 3]);
+        let (trim, m, _) = border::detect(&img, &border_params());
+        assert!(trim.is_empty(), "{v}: {m:?}");
+    }
+}
+
+#[test]
+fn a_corner_trim_stays_within_the_reach() {
+    // the limit is 120 px, corners may reach 3 px further
+    let mut img = grainy_scan(1200, 900, 22);
+    for y in 0..900 {
+        smear_row_left(&mut img, y, if y >= 890 { 122 } else { 30 });
+    }
+    let (trim, m, _) = border::detect(&img, &border_params());
+    assert!((122..=123).contains(&trim.left), "{m:?}");
+}
+
+#[test]
+fn a_deep_corner_smear_that_the_neighbour_cuts_off_is_not_reported() {
+    let mut img = grainy_scan(1200, 4000, 100);
+    for y in 0..4000 {
+        smear_row_left(&mut img, y, 30 + y.saturating_sub(3930) * 4);
+    }
+    for y in 3994..4000 {
+        for x in 0..1200 {
+            let px = img.px(x, 3993);
+            img.set_px(x, y, px);
+        }
+    }
+    let p = BorderParams {
+        max_trim: 0.05,
+        ..Default::default()
+    };
+    let (trim, m, warnings) = border::detect(&img, &p);
+    assert!(trim.bottom >= 60, "the wedge is cut off: {m:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
 }
