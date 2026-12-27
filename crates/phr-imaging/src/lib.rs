@@ -10,6 +10,7 @@ pub mod buffer;
 pub mod color;
 pub mod filter;
 pub mod median;
+pub mod resize;
 pub mod stats;
 
 pub use buffer::{Gray8, Gray32, Image, Mask, Rgb8, Rgb32};
