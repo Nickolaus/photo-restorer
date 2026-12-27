@@ -35,7 +35,7 @@ min_contrast_white = 0.12          # the same on burnt-out white, where single g
 texture_ratio = 7.0                # isolation: higher = protect detailed areas more
 max_neighbour_frac = 0.03          # sparsity: lower = protect lettering/foliage more
 max_chroma_shift = 0.10            # dust keeps the background hue; coloured details don't (1 = off)
-max_red_shift = 0.06               # on bright backgrounds dust stays neutral; twigs, blossoms and skin turn reddish (1 = off)
+max_red_shift = 0.06               # on bright backgrounds dust stays neutral; twigs, blossoms and skin turn reddish (a large value = off)
 edge_ratio = 1.5                   # flatness: lower = never touch edges, outlines, lettering
 max_edge_width_ratio = 2.0         # sharpness: reject candidates with edges this much softer than the image's sharpest specks (0 = off)
 edge_width_fallback_px = 6.5       # sharpness limit for images with too few specks to compare (dark scenes; 0 = off)
