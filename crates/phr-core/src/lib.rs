@@ -7,5 +7,5 @@ pub mod glob;
 pub mod ids;
 pub mod units;
 
-pub use config::Steps;
+pub use config::{Config, ConfigError, Steps};
 pub use ids::ImageId;
