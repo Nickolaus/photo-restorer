@@ -9,6 +9,7 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+font8x8 = "0.3"
 rayon = "1.12"
 
 # dev
