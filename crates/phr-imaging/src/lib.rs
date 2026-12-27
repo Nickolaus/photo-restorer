@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod buffer;
+pub mod ccl;
 pub mod color;
 pub mod filter;
 pub mod median;
