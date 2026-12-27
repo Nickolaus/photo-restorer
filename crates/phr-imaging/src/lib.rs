@@ -17,5 +17,6 @@ pub mod nlmeans;
 pub mod resize;
 pub mod stats;
 pub mod telea;
+pub mod warp;
 
 pub use buffer::{Gray8, Gray32, Image, Mask, Rgb8, Rgb32};
