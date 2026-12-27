@@ -12,6 +12,9 @@ publish = false
 [workspace.dependencies]
 rayon = "1.12"
 
+# dev
+proptest = "1"
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "allow"
