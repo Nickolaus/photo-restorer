@@ -10,6 +10,7 @@ pub mod buffer;
 pub mod ccl;
 pub mod clahe;
 pub mod color;
+pub mod draw;
 pub mod filter;
 pub mod geometry;
 pub mod median;
