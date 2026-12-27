@@ -10,6 +10,7 @@ license-file = "LICENSE"
 publish = false
 
 [workspace.dependencies]
+font8x8 = "0.3"
 rayon = "1.12"
 
 # dev
