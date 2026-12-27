@@ -14,11 +14,13 @@ font8x8 = "0.3"
 rayon = "1.12"
 serde = { version = "1", features = ["derive"] }
 sha1 = "0.10"
+thiserror = "2"
 toml = "0.9"
 unicode-normalization = "0.1"
 
 # dev
 proptest = "1"
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -1,0 +1,145 @@
+//! Path helpers: `~` and environment variable expansion, lexical normalization, containment.
+
+use std::path::{Component, Path, PathBuf};
+
+/// Expand `~`, `$VAR`, `${VAR}` and `%VAR%` (unknown variables are kept as written).
+pub fn expand(p: &str) -> String {
+    let mut s = p.to_string();
+    if let Some(rest) = s.strip_prefix('~')
+        && (rest.is_empty() || rest.starts_with(['/', '\\']))
+        && let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    {
+        s = format!("{}{rest}", home.to_string_lossy());
+    }
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let var_end = |start: usize, close: char| {
+            chars[start..]
+                .iter()
+                .position(|&x| x == close)
+                .map(|k| start + k)
+        };
+        if c == '$' && chars.get(i + 1) == Some(&'{') {
+            if let Some(e) = var_end(i + 2, '}') {
+                let name: String = chars[i + 2..e].iter().collect();
+                if let Ok(v) = std::env::var(&name) {
+                    out.push_str(&v);
+                    i = e + 1;
+                    continue;
+                }
+            }
+        } else if c == '$' {
+            let e = chars[i + 1..]
+                .iter()
+                .position(|x| !(x.is_ascii_alphanumeric() || *x == '_'))
+                .map_or(chars.len(), |k| i + 1 + k);
+            if e > i + 1 {
+                let name: String = chars[i + 1..e].iter().collect();
+                if let Ok(v) = std::env::var(&name) {
+                    out.push_str(&v);
+                    i = e;
+                    continue;
+                }
+            }
+        } else if c == '%'
+            && let Some(e) = var_end(i + 1, '%')
+            && e > i + 1
+        {
+            let name: String = chars[i + 1..e].iter().collect();
+            if let Ok(v) = std::env::var(&name) {
+                out.push_str(&v);
+                i = e + 1;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// Remove `.` and resolve `..` lexically (no file-system access, no `\\?\` prefixes).
+pub fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(
+                    out.components().next_back(),
+                    None | Some(Component::ParentDir)
+                ) {
+                    out.push("..");
+                } else {
+                    out.pop(); // stays at the root
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Absolute, normalized path; relative paths are taken relative to `base`.
+pub fn resolve(p: &Path, base: &Path) -> PathBuf {
+    let e = PathBuf::from(expand(&p.to_string_lossy()));
+    normalize(&if e.is_absolute() { e } else { base.join(e) })
+}
+
+/// `p` with links, junctions and mapped drives resolved, as far as it exists.
+fn real(p: &Path) -> PathBuf {
+    let p = normalize(p);
+    p.ancestors()
+        .find_map(|a| {
+            let rest = p.strip_prefix(a).ok()?;
+            Some(std::fs::canonicalize(a).ok()?.join(rest))
+        })
+        .unwrap_or(p.clone())
+}
+
+/// Is `p` equal to or inside `dir`, also through links? (case-insensitive on Windows)
+pub fn path_within(p: &Path, dir: &Path) -> bool {
+    let key = |x: &Path| -> Vec<String> {
+        real(x)
+            .components()
+            .map(|c| {
+                let s = c.as_os_str().to_string_lossy().replace('\\', "/");
+                if cfg!(windows) { s.to_lowercase() } else { s }
+            })
+            .filter(|s| s != "/")
+            .collect()
+    };
+    let (a, b) = (key(p), key(dir));
+    a.len() >= b.len() && a[..b.len()] == b[..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_and_within() {
+        assert_eq!(
+            normalize(Path::new("/a/b/../c/./d")),
+            PathBuf::from("/a/c/d")
+        );
+        assert_eq!(normalize(Path::new("/../a")), PathBuf::from("/a"));
+        assert_eq!(normalize(Path::new("../../a")), PathBuf::from("../../a"));
+        assert!(path_within(Path::new("/a/in/out"), Path::new("/a/in")));
+        assert!(path_within(Path::new("/a/in"), Path::new("/a/in")));
+        assert!(!path_within(Path::new("/a/input2"), Path::new("/a/in")));
+        assert!(!path_within(Path::new("/a"), Path::new("/a/in")));
+    }
+
+    #[test]
+    fn expands_variables() {
+        let path = std::env::var("PATH").unwrap();
+        assert_eq!(expand("$PATH/x"), format!("{path}/x"));
+        assert_eq!(expand("${PATH}"), path);
+        assert_eq!(expand("%PATH%"), path);
+        assert_eq!(expand("$PHR_SURELY_UNSET_VAR/x"), "$PHR_SURELY_UNSET_VAR/x");
+    }
+}
