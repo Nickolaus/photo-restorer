@@ -2,6 +2,7 @@
 //! factory that picks the fastest available execution provider (TensorRT → CUDA → CPU).
 #![forbid(unsafe_code)]
 
+pub mod codeformer;
 pub mod lama;
 pub mod runtime;
 pub mod scunet;
