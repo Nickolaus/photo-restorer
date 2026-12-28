@@ -1,7 +1,9 @@
 //! Behaviour of the restoration steps on synthetic images.
 
-use phr_core::config::{BorderParams, DenoiseParams, DustParams, Polarity};
-use phr_core::steps::{border, denoise, dust};
+use phr_core::config::{
+    BorderParams, ColorParams, DenoiseParams, DustParams, LevelsMode, NeutralizeMode, Polarity,
+};
+use phr_core::steps::{border, color, denoise, dust};
 use phr_core::units::RefPx;
 use phr_imaging::buffer::{Mask, Rgb8, Rgb32};
 use phr_imaging::ccl::connected_components;
@@ -1386,4 +1388,652 @@ fn nlmeans_fallback_reduces_grain() {
         "{:?}",
         out.metrics
     );
+}
+
+#[test]
+fn color_removes_fading_cast() {
+    // the scene alone is teal to orange: without the gray strip its own colors would be "the cast"
+    let mut clean = scene(900, 600, 0);
+    for y in 450..600 {
+        for x in 0..900 {
+            clean.set_px(x, y, [0.1 + 0.8 * x as f32 / 900.0; 3]);
+        }
+    }
+    let fades = [(0.12f32, 1.0f32), (0.05, 0.78), (0.06, 0.8)];
+    let faded = clean.map(|p| [0, 1, 2].map(|c| fades[c].0 + p[c] * (fades[c].1 - fades[c].0)));
+    let (out, m, _) = color::correct(&faded, &ColorParams::default());
+    let before = m.cast_before_ab.a.hypot(m.cast_before_ab.b);
+    let after = m.cast_after_ab.a.hypot(m.cast_after_ab.b);
+    assert!(after < 0.5 * before, "{before} -> {after}");
+    assert!(out.as_slice().iter().all(|v| (0.0..=1.0).contains(v)));
+}
+
+#[test]
+fn color_linked_mode_keeps_neutral_image_neutral() {
+    let g = Rgb32::from_fn(500, 300, |x, _| {
+        let v = 0.2 + 0.6 * x as f32 / 499.0;
+        [v, v, v]
+    });
+    let p = ColorParams {
+        levels_mode: LevelsMode::Linked,
+        saturation: 1.0,
+        ..Default::default()
+    };
+    let (out, _, _) = color::correct(&g, &p);
+    let max_diff = out
+        .as_slice()
+        .chunks(3)
+        .map(|q| (q[0] - q[2]).abs())
+        .fold(0f32, f32::max);
+    assert!(max_diff < 1e-3, "{max_diff}");
+}
+
+fn photo(seed: u64) -> Rgb32 {
+    // smooth "photo" with structure at several scales and a median brightness of ~0.42
+    let s = seed as f32;
+    Rgb32::from_fn(768, 512, |x, y| {
+        let (u, v) = (x as f32 / 768.0, y as f32 / 512.0);
+        let t = 0.5
+            + 0.25 * (6.0 * u + s).sin() * (4.0 * v).cos()
+            + 0.2 * (u - 0.5)
+            + 0.12 * (31.0 * u + 17.0 * v + s).sin();
+        let t = t.clamp(0.02, 0.98).powf(1.25);
+        [t * 1.02, t, t * 0.96].map(|c| c.clamp(0.0, 1.0))
+    })
+}
+
+fn expo(img: &Rgb32) -> (color::Exposure, Vec<String>) {
+    let (_, m, w) = color::correct(img, &ColorParams::default());
+    (m.exposure, w)
+}
+
+#[test]
+fn well_exposed_photos_keep_their_brightness() {
+    let (e, _) = expo(&photo(1));
+    assert!(e.gamma == 1.0 && e.ev == 0.0, "{e:?}");
+}
+
+#[test]
+fn underexposed_is_brightened_and_overexposed_darkened() {
+    let dark = photo(2).map(|p| p.map(|v| v.powf(1.9)));
+    let (e, _) = expo(&dark);
+    assert!(
+        (e.gamma < 0.9 || e.ev > 0.3) && e.median_after.unwrap() > e.median_before + 0.08,
+        "{e:?}"
+    );
+    let bright = photo(3).map(|p| p.map(|v| v.powf(0.35)));
+    let (e, _) = expo(&bright);
+    assert!(
+        e.gamma > 1.1 && e.median_after.unwrap() < e.median_before,
+        "{e:?}"
+    );
+}
+
+#[test]
+fn extreme_exposure_is_limited_and_reported() {
+    let very_dark = photo(4).map(|p| p.map(|v| v.powf(3.5)));
+    let (e, w) = expo(&very_dark);
+    assert_eq!(e.ev, 3.0, "{e:?}");
+    assert!(w.iter().any(|x| x.contains("underexposed")), "{w:?}");
+}
+
+/// Neutral scene (ramp plus structure) as a dense, faded slide records it: every channel has
+/// its own black and white point, and green would need far more gain than `max_gain`.
+fn dense_neutral() -> Rgb32 {
+    let (lo, hi) = ([0.149f32, 0.106, 0.133], [0.43f32, 0.27, 0.39]);
+    Rgb32::from_fn(768, 512, |x, y| {
+        let (u, v) = (x as f32 / 768.0, y as f32 / 512.0);
+        let t =
+            (0.5 * u + 0.3 * v + 0.15 * (9.0 * u).sin() * (7.0 * v).cos() + 0.1).clamp(0.0, 1.0);
+        [0, 1, 2].map(|c| lo[c] + t * (hi[c] - lo[c]))
+    })
+}
+
+#[test]
+fn gain_limit_keeps_the_color_balance() {
+    let (out, m, w) = color::correct(&dense_neutral(), &ColorParams::default());
+    assert!(w.iter().any(|x| x.contains("gain limited")), "{w:?}");
+    let bands = m.cast_bands_after;
+    for (name, c) in [
+        ("shadows", bands.shadows),
+        ("mids", bands.mids),
+        ("highlights", bands.highlights),
+    ] {
+        if let Some(c) = c {
+            assert!(c.a.hypot(c.b) < 2.0, "{name} not neutral: {bands:?}");
+        }
+    }
+    let worst = out
+        .as_slice()
+        .chunks(3)
+        .map(|q| (q[0] - q[1]).abs().max((q[1] - q[2]).abs()))
+        .fold(0f32, f32::max);
+    assert!(worst < 0.03, "grey ramp got colored: {worst}");
+}
+
+#[test]
+fn a_candle_does_not_set_the_white_point() {
+    // dim neutral room (grey ramp up to 0.45) with a small orange flame (0.2 % of the image)
+    let mut img = Rgb32::from_fn(800, 600, |x, y| {
+        let t = 0.05 + 0.4 * (x as f32 / 800.0) * (0.6 + 0.4 * y as f32 / 600.0);
+        [t, t, t]
+    });
+    for y in 280..304 {
+        for x in 390..410 {
+            img.set_px(x, y, [1.0, 0.72, 0.35]);
+        }
+    }
+    let (_, m, _) = color::correct(&img, &ColorParams::default());
+    assert!(m.white_percentile_used < 99.6, "{m:?}");
+    let c = m.cast_bands_after.mids.expect("mid-tones");
+    assert!(
+        c.a.hypot(c.b) < 2.0,
+        "room got a cast from the flame: {m:?}"
+    );
+}
+
+#[test]
+fn exposure_boost_keeps_black_black() {
+    // underexposed subject: mid-tones far too dark, but real black and a little white exist
+    let img = Rgb32::from_fn(768, 512, |x, y| {
+        let (u, v) = (x as f32 / 768.0, y as f32 / 512.0);
+        if u < 0.1 {
+            [0.0; 3]
+        } else if (0.85..0.875).contains(&u) {
+            [1.0; 3]
+        } else {
+            let t = 0.04 + 0.22 * u * (0.7 + 0.3 * (5.0 * v).sin());
+            [t, t * 0.98, t * 0.96]
+        }
+    });
+    let (out, m, _) = color::correct(&img, &ColorParams::default());
+    let e = &m.exposure;
+    assert!(e.ev > 1.0 && e.gamma == 1.0, "{e:?}");
+    assert!(e.median_after.unwrap() > e.median_before + 0.1, "{e:?}");
+    assert!(
+        out.px(40, 200).iter().all(|&v| v < 0.01),
+        "black lifted: {:?}",
+        out.px(40, 200)
+    );
+    assert!(
+        out.px(665, 200).iter().all(|&v| v > 0.98),
+        "white lost: {:?}",
+        out.px(665, 200)
+    );
+}
+
+#[test]
+fn a_dark_subject_before_a_dark_background_is_boosted() {
+    // a flash picture: the background makes it a low-key scene, but unlike at night there are
+    // mid-tones, and they belong to the subject
+    let img = Rgb32::from_fn(1000, 100, |x, _| {
+        [match x {
+            0..450 => 0.02,
+            450..930 => 0.09,
+            930..990 => 0.2,
+            _ => 0.7,
+        }; 3]
+    });
+    let p = ColorParams {
+        analysis_margin: 0.0,
+        levels_strength: 0.0,
+        ..Default::default()
+    };
+    let (_, m, _) = color::correct(&img, &p);
+    assert_eq!(m.exposure.scene_key, "low");
+    assert!(m.exposure.ev > 1.0, "{:?}", m.exposure);
+}
+
+#[test]
+fn a_bright_scene_is_not_boosted_even_with_a_high_limit() {
+    let img = Rgb32::from_fn(100, 100, |x, _| [if x < 80 { 0.85 } else { 0.4 }; 3]);
+    let p = ColorParams {
+        analysis_margin: 0.0,
+        levels_strength: 0.0,
+        exposure_p90_min: 0.95,
+        exposure_p90_target: 0.98,
+        ..Default::default()
+    };
+    let (_, m, _) = color::correct(&img, &p);
+    assert_eq!((m.exposure.scene_key, m.exposure.ev), ("high", 0.0));
+}
+
+#[test]
+fn a_channel_without_any_range_does_not_change_the_levels() {
+    let (white, ..) = color::correct(&Rgb32::filled(60, 40, [1.0; 3]), &ColorParams::default());
+    assert!(
+        white.as_slice().iter().all(|&v| v > 0.99),
+        "white turned dark"
+    );
+    // an empty blue channel must not limit the gain of the others
+    let img = photo(1).map(|p| [p[0], p[1], 0.0]);
+    let (_, m, w) = color::correct(&img, &ColorParams::default());
+    assert!(m.gain[0] >= 1.0 && m.gain[1] >= 1.0, "{:?} {w:?}", m.gain);
+}
+
+#[test]
+fn low_and_high_key_scenes_are_left_alone() {
+    let mut rng = Rng(9);
+    let mut night = Rgb32::from_fn(
+        768,
+        512,
+        |_, y| if y >= 300 { [0.10; 3] } else { [0.02; 3] },
+    );
+    for _ in 0..40 {
+        let (y, x) = (rng.int(200, 330), rng.int(50, 700));
+        for yy in y..y + 12 {
+            for xx in x..x + 8 {
+                night.set_px(xx, yy, [1.0, 0.85, 0.5]);
+            }
+        }
+    }
+    let stage = Rgb32::from_fn(768, 512, |x, y| {
+        let (dx, dy) = (x as f32 - 384.0, y as f32 - 256.0);
+        if dx * dx + dy * dy <= 110.0 * 110.0 {
+            [0.75, 0.6, 0.5]
+        } else {
+            [0.015; 3]
+        }
+    });
+    let snow = Rgb32::from_fn(768, 512, |x, y| {
+        if (200..260).contains(&y) && (100..200).contains(&x) {
+            [0.15; 3]
+        } else {
+            [0.93; 3]
+        }
+    });
+    for (img, key) in [(night, "low"), (stage, "low"), (snow, "high")] {
+        let (e, _) = expo(&img);
+        assert!(
+            e.scene_key == key && e.gamma == 1.0 && e.ev == 0.0,
+            "{key}: {e:?}"
+        );
+    }
+}
+
+#[test]
+fn a_burnt_out_slide_is_darkened_not_protected_as_a_bright_scene() {
+    // half the frame is pure white in the scan (lost highlights), the rest washed out: a bright
+    // scene would be left alone, an overexposed slide gets the limited darkening gamma
+    let washed = photo(4).map(|p| p.map(|v| v.powf(0.35)));
+    let img = Rgb32::from_fn(
+        768,
+        512,
+        |x, y| if x < 400 { [1.0; 3] } else { washed.px(x, y) },
+    );
+    let (e, w) = expo(&img);
+    assert_eq!(e.scene_key, "overexposed", "{e:?}");
+    assert!(e.gamma > 1.2 && e.white_in_scan_pct > 45.0, "{e:?}");
+    assert!(w.iter().any(|w| w.contains("burnt out")), "{w:?}");
+}
+
+#[test]
+fn clipped_snow_counts_as_overexposed_but_lights_in_the_dark_stay_low_key() {
+    // snow with texture is a bright scene; once a third of it is pure white it has no texture
+    // left there and is darkened like any burnt-out slide
+    let mut rng = Rng(5);
+    let mut snow = Rgb32::from_fn(768, 512, |x, y| {
+        if (200..260).contains(&y) && (100..200).contains(&x) {
+            [0.15; 3]
+        } else if y < 200 {
+            [1.0; 3]
+        } else {
+            [0.88; 3]
+        }
+    });
+    for (i, v) in snow.as_mut_slice().iter_mut().enumerate() {
+        if *v < 1.0 && i % 3 == 0 {
+            let d = 0.04 * rng.normal() as f32;
+            *v = (*v + d).clamp(0.0, 0.97);
+        }
+    }
+    let (e, _) = expo(&snow);
+    assert_eq!(e.scene_key, "overexposed", "{e:?}");
+    // stage: deep black around clipped lights is still a low-key scene, not an overexposed one
+    let stage = Rgb32::from_fn(768, 512, |x, _| {
+        if x < 330 {
+            [0.01; 3]
+        } else if x < 420 {
+            [0.5; 3]
+        } else {
+            [1.0; 3]
+        }
+    });
+    let (e, w) = expo(&stage);
+    assert_eq!(e.scene_key, "low", "{e:?}");
+    assert!(!w.iter().any(|w| w.contains("burnt out")), "{w:?}");
+}
+
+#[test]
+fn exposure_can_be_switched_off() {
+    let dark = photo(2).map(|p| p.map(|v| v.powf(1.9)));
+    let (_, m, _) = color::correct(
+        &dark,
+        &ColorParams {
+            auto_exposure: false,
+            ..Default::default()
+        },
+    );
+    assert_eq!(m.exposure.gamma, 1.0);
+}
+
+/// Neutral scene recorded with a crossover: shadows bluish, highlights yellowish.
+fn crossover() -> Rgb32 {
+    Rgb32::from_fn(800, 600, |x, y| {
+        let (u, v) = (x as f32 / 800.0, y as f32 / 600.0);
+        let t = (0.03 + 0.9 * u * (0.75 + 0.25 * (6.0 * v).sin())).clamp(0.0, 1.0);
+        let k = 2.0 * t - 1.0; // -1 shadows .. +1 highlights
+        [t * (1.0 + 0.12 * k), t, t * (1.0 - 0.2 * k)].map(|c| c.clamp(0.0, 1.0))
+    })
+}
+
+fn band_error(b: &color::CastBands) -> f64 {
+    [b.shadows, b.mids, b.highlights]
+        .iter()
+        .flatten()
+        .map(|c| c.a.hypot(c.b))
+        .fold(0.0, f64::max)
+}
+
+/// Dark flash slide on faded film: mostly shadows, a few highlights; the shadows are magenta (the
+/// green layer is weak there), the highlights neutral, so levels cannot remove the cast.
+fn dark_magenta_shadows() -> Rgb32 {
+    Rgb32::from_fn(800, 600, |x, y| {
+        let (u, v) = (x as f32 / 800.0, y as f32 / 600.0);
+        let t = if u > 0.97 {
+            0.92
+        } else {
+            0.03 + 0.25 * u * (0.75 + 0.25 * (6.0 * v).sin())
+        };
+        [t, t * (1.0 - 0.45 * (1.0 - t)), t].map(|c| c.clamp(0.0, 1.0))
+    })
+}
+
+#[test]
+fn boosted_dark_slide_keeps_no_cast_from_its_shadows() {
+    // The exposure boost lifts the shadows into the mid-tones: whatever cast the gray balance
+    // leaves there becomes a visible tint on whites and faces.
+    let img = dark_magenta_shadows();
+    let base = ColorParams {
+        saturation: 1.0,
+        shadow_lift: 0.0,
+        ..Default::default()
+    };
+    let (_, m, _) = color::correct(&img, &base);
+    assert!(
+        m.exposure.ev > 1.0,
+        "test image must get the boost: {:?}",
+        m.exposure
+    );
+    let mids = m.cast_bands_after.mids.expect("mid-tones after the boost");
+    let (_, partial, _) = color::correct(
+        &img,
+        &ColorParams {
+            neutralize_strength: 0.8,
+            ..base
+        },
+    );
+    let left = partial.cast_bands_after.mids.expect("mid-tones");
+    assert!(
+        mids.a.hypot(mids.b) < 0.5,
+        "default leaves a cast: {mids:?}"
+    );
+    assert!(
+        left.a.hypot(left.b) > 0.5,
+        "a partial balance leaves a tint: {left:?}"
+    );
+}
+
+#[test]
+fn gray_curves_fix_a_crossover_that_one_gamma_cannot() {
+    let base = ColorParams {
+        auto_exposure: false,
+        saturation: 1.0,
+        neutralize_strength: 1.0,
+        ..Default::default()
+    };
+    let (_, curve, _) = color::correct(&crossover(), &base);
+    let (_, gamma, _) = color::correct(
+        &crossover(),
+        &ColorParams {
+            neutralize_mode: NeutralizeMode::Gamma,
+            ..base
+        },
+    );
+    let (ec, eg) = (
+        band_error(&curve.cast_bands_after),
+        band_error(&gamma.cast_bands_after),
+    );
+    assert!(curve.gray_anchors.len() >= 4, "{:?}", curve.gray_anchors);
+    assert!(
+        ec < 2.0,
+        "curve leaves a cast: {:?}",
+        curve.cast_bands_after
+    );
+    assert!(eg > 2.0 * ec, "gamma {eg} vs curve {ec}");
+}
+
+#[test]
+fn warm_objects_do_not_hide_a_blue_cast() {
+    // 60 % gray, the rest slightly to clearly warm (skin, wood). Under a blue mid-tone cast some of the
+    // warm pixels look neutral; the cast must be read from the gray ones
+    let mut rng = Rng(21);
+    let warmth: Vec<f32> = (0..600 * 400)
+        .map(|_| (rng.normal() as f32 - 0.25).max(0.0) * 0.25)
+        .collect();
+    let scene = Rgb32::from_fn(600, 400, |x, y| {
+        let v = x as f32 / 599.0;
+        let t = warmth[y * 600 + x] * 4.0 * v * (1.0 - v);
+        [v, v * (1.0 - 0.3 * t), (v * (1.0 - t)).max(0.0)]
+    });
+    let cast = scene.map(|p| [p[0], p[1], p[2].powf(0.85)]);
+    let p = ColorParams {
+        auto_exposure: false,
+        shadow_lift: 0.0,
+        saturation: 1.0,
+        ..Default::default()
+    };
+    let (out, m, _) = color::correct(&cast, &p);
+    let mut b = Vec::new();
+    for y in 0..400 {
+        for x in 150..450 {
+            if warmth[y * 600 + x] == 0.0 {
+                b.push(phr_imaging::color::rgb_to_lab_px(out.px(x, y))[2]);
+            }
+        }
+    }
+    let b = b.iter().sum::<f32>() / b.len() as f32;
+    // about -1.5; choosing the pixels only once left -5
+    assert!(
+        b.abs() < 2.0,
+        "gray still tinted: b {b:.2}, {:?}",
+        m.gray_anchors
+    );
+}
+
+#[test]
+fn objects_filling_the_mid_tones_are_not_made_gray() {
+    // gray ramp with hardly any mid-tones; those are filled by one object from shadow to light.
+    // Making it gray turned the edges of faces green and blue, and hair beside a green pullover
+    // purple
+    for (name, tint) in [("skin", [1.0, 0.66, 0.46]), ("green", [0.84, 1.0, 0.67])] {
+        let scene = Rgb32::from_fn(600, 400, |x, y| {
+            let u = x as f32 / 599.0;
+            if y < 160 {
+                tint.map(|t| t * (0.2 + 0.6 * u))
+            } else if u < 0.6 {
+                [0.15 * u; 3]
+            } else {
+                [0.5 + 1.1 * (u - 0.6); 3]
+            }
+        });
+        let p = ColorParams {
+            auto_exposure: false,
+            shadow_lift: 0.0,
+            saturation: 1.0,
+            ..Default::default()
+        };
+        let (out, m, _) = color::correct(&scene, &p);
+        let chroma = |im: &Rgb32, x: usize| {
+            let l = phr_imaging::color::rgb_to_lab_px(im.px(x, 80));
+            l[1].hypot(l[2])
+        };
+        let kept = (60..540)
+            .map(|x| chroma(&out, x) / chroma(&scene, x))
+            .fold(f32::MAX, f32::min);
+        assert!(kept > 0.8, "{name} kept {kept:.2}: {:?}", m.gray_anchors);
+    }
+}
+
+#[test]
+fn a_pale_blue_sky_is_not_taken_for_a_cast() {
+    // gray ramp below, above it a sky fading from white haze to pale blue: it fills the brightest band
+    let scene = Rgb32::from_fn(600, 400, |x, y| {
+        let u = x as f32 / 599.0;
+        if y < 240 {
+            [0.80 - 0.10 * u, 0.80 - 0.03 * u, 0.80 + 0.04 * u]
+        } else {
+            [u; 3]
+        }
+    });
+    let p = ColorParams {
+        auto_exposure: false,
+        shadow_lift: 0.0,
+        saturation: 1.0,
+        ..Default::default()
+    };
+    let b = |im: &Rgb32| {
+        let px = (300..580).map(|x| phr_imaging::color::rgb_to_lab_px(im.px(x, 120))[2]);
+        px.sum::<f32>() / 280.0
+    };
+    let (out, m, _) = color::correct(&scene, &p);
+    let kept = b(&out) / b(&scene);
+    // 0.91 without BRIGHTEST_MAX_SHIFT; choosing again in the brightest band too left 0.78
+    assert!(kept > 0.85, "sky kept {kept:.2}: {:?}", m.gray_anchors);
+}
+
+#[test]
+fn the_brightest_band_is_corrected_only_for_a_cast_the_band_below_shares() {
+    // (name, tint of the mid-tones, tint of the brightest band, is it a cast?)
+    let cyan = [0.84, 1.04, 1.10];
+    let warm = [1.15, 1.0, 0.80];
+    let lamp_gray = [1.08, 1.0, 0.76]; // weak yellow-green: can be gray, see `GRAY_GREEN_A`
+    for (name, mid, top, cast) in [
+        ("shared cyan cast", cyan, cyan, true),
+        ("pale jeans", [1.0; 3], cyan, false),
+        ("lamp light", lamp_gray, warm, false),
+    ] {
+        // left half: gray ramp up to the mid-tones, with a white patch that fixes the white point;
+        // right half: mid-tones above, bright below
+        let scene = Rgb32::from_fn(600, 400, |x, y| {
+            let u = (x % 300) as f32 / 299.0;
+            match (x < 300, y < 200) {
+                (true, true) if x < 100 && y < 100 => [1.0; 3],
+                (true, _) => [0.33 * u; 3],
+                (false, true) => mid.map(|t| t * (0.44 + 0.12 * u)),
+                (false, false) => top.map(|t| t * (0.68 + 0.14 * u)),
+            }
+        });
+        let p = ColorParams {
+            auto_exposure: false,
+            shadow_lift: 0.0,
+            saturation: 1.0,
+            ..Default::default()
+        };
+        let chroma = |im: &Rgb32| {
+            let l = phr_imaging::color::rgb_to_lab_px(im.px(450, 300));
+            l[1].hypot(l[2])
+        };
+        let (out, m, _) = color::correct(&scene, &p);
+        let kept = chroma(&out) / chroma(&scene);
+        assert!(
+            if cast { kept < 0.3 } else { kept > 0.6 },
+            "{name}: kept {kept:.2}, {:?}",
+            m.gray_anchors
+        );
+    }
+}
+
+#[test]
+fn gray_curves_leave_a_neutral_scene_alone() {
+    let img = Rgb32::from_fn(800, 600, |x, y| {
+        let t = (0.02 + 0.96 * x as f32 / 800.0) * (0.8 + 0.2 * y as f32 / 600.0);
+        [t; 3]
+    });
+    let p = ColorParams {
+        auto_exposure: false,
+        saturation: 1.0,
+        ..Default::default()
+    };
+    let (out, m, _) = color::correct(&img, &p);
+    for a in &m.gray_anchors {
+        let d = (0..3)
+            .map(|c| (a.rgb_after[c] - a.rgb_before[c]).abs())
+            .fold(0.0, f64::max);
+        assert!(d < 1e-3, "{a:?}");
+    }
+    let worst = out
+        .as_slice()
+        .chunks(3)
+        .map(|q| (q[0] - q[1]).abs().max((q[1] - q[2]).abs()))
+        .fold(0f32, f32::max);
+    assert!(worst < 0.005, "neutral scene got colored: {worst}");
+}
+
+#[test]
+fn gray_curves_ignore_a_colored_object_band() {
+    // neutral gray ramp below, a flat red object filling 40 % of the frame above: the object's
+    // band breaks the gray order and is the larger band, yet it must be the one left out
+    let (obj, w, h) = ([0.55f32, 0.2, 0.2], 800, 600);
+    let img = Rgb32::from_fn(w, h, |x, y| {
+        if y < h * 2 / 5 {
+            obj
+        } else {
+            [0.02 + 0.93 * x as f32 / w as f32; 3]
+        }
+    });
+    let p = ColorParams {
+        auto_exposure: false,
+        saturation: 1.0,
+        ..Default::default()
+    };
+    let (out, m, _) = color::correct(&img, &p);
+    let chroma = |q: [f32; 3]| {
+        let l = phr_imaging::color::rgb_to_lab_px(q);
+        l[1].hypot(l[2])
+    };
+    let gray_worst = (w / 10..w * 9 / 10)
+        .map(|x| chroma(out.px(x, h * 4 / 5)))
+        .fold(0f32, f32::max);
+    assert!(
+        gray_worst < 3.0,
+        "gray ramp got colored ({gray_worst}): {:?}",
+        m.gray_anchors
+    );
+    let (before, after) = (chroma(obj), chroma(out.px(w / 2, h / 5)));
+    assert!(
+        after > 0.8 * before,
+        "object lost its color: {before} -> {after}"
+    );
+}
+
+#[test]
+fn color_correction_survives_tiny_and_blank_images() {
+    for (w, h) in [(0, 0), (0, 5), (1, 1), (1, 300), (300, 1), (9, 9)] {
+        for v in [[0.0; 3], [0.4, 0.5, 0.6], [1.0; 3]] {
+            for mode in [NeutralizeMode::Curve, NeutralizeMode::Gamma] {
+                let p = ColorParams {
+                    neutralize_mode: mode,
+                    contrast_clahe: 1.5,
+                    ..Default::default()
+                };
+                let (out, ..) = color::correct(&Rgb32::filled(w, h, v), &p);
+                assert_eq!(out.dims(), (w, h));
+                assert!(
+                    out.as_slice().iter().all(|v| (0.0..=1.0).contains(v)),
+                    "{w}x{h} {v:?}"
+                );
+            }
+        }
+    }
 }

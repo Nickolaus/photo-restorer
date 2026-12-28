@@ -453,7 +453,8 @@ pub struct ColorParams {
     /// largest exposure boost in stops (EV)
     pub max_exposure_ev: f64,
     /// leave intentionally dark (night, stage) / bright (snow) scenes alone; a slide burnt out in
-    /// the scan (mostly pure white) is darkened all the same
+    /// the scan (mostly pure white) is darkened all the same, and a dark scene with mid-tones
+    /// (a subject in flash light) still gets the exposure boost
     pub exposure_protect_key: bool,
     /// local shadow lift: shadows (see shadow_lift_below_ev) are brightened by this many stops per
     /// stop below that level, judged on their surroundings (edge-aware), so detail in shadows
