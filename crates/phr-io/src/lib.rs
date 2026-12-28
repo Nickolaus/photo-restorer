@@ -2,8 +2,10 @@
 #![forbid(unsafe_code)]
 
 pub mod atomic;
+pub mod hash;
 
 pub use atomic::{AtomicFile, write_atomic};
+pub use hash::sha256_file;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IoError {
