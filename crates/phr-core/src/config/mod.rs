@@ -177,6 +177,23 @@ impl Config {
                 }
             }
         }
+        // these mirror the sub-folders of input_dir (or have an `images` folder), so from outside
+        // they could still hit an original: with input_dir `scans/box`, the result of
+        // `scans/box/box/a.jpg` in output_dir `scans` would be `scans/box/a.jpg`
+        for (key, p) in [
+            ("output_dir", Some(&self.output_dir)),
+            ("review_dir", Some(&self.review_dir)),
+            ("originals_backup", self.originals_backup.as_ref()),
+        ] {
+            if let (Some(p), Some(inp)) = (p, self.input_dir.as_deref())
+                && path_within(inp, p)
+            {
+                return Err(ConfigError::new(format!(
+                    "{key} ({}) must not contain input_dir: originals are never written to",
+                    p.display()
+                )));
+            }
+        }
         if let Some(b) = &self.originals_backup
             && path_within(b, &self.output_dir)
             && path_within(&self.output_dir, b)
@@ -520,6 +537,9 @@ steps = { denoise = { noise_full = 0.01 } }
             "models_dir = \"in/models\"",
             "[runtime]\ndir = \"in/runtime\"",
             "output_dir = \"o\"\noriginals_backup = \"o\"",
+            "output_dir = \".\"",
+            "review_dir = \".\"",
+            "originals_backup = \".\"",
             "[[overrides]]\nmatch = \"a/*\"\nsteps = { denoise = { tile_px = 10 } }",
             "[[overrides]]\nmatch = \"a/*\"\nsteps = { inpaint = { batch_size = 0 } }",
             "[[overrides]]\nmatch = \"a/*\"\nsteps = { export = { jpeg_quality = 0 } }",
