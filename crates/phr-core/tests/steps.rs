@@ -2017,6 +2017,237 @@ fn gray_curves_ignore_a_colored_object_band() {
     );
 }
 
+/// Bright left half; on the right a shadow (sRGB 0.12), below it near-black (0.012) and a strip of
+/// real black. Larger than the lift map, so the lift is sampled up from the map.
+fn shadow_scene() -> Rgb32 {
+    Rgb32::from_fn(2400, 1600, |x, y| {
+        if x < 1200 {
+            [0.8; 3]
+        } else if y < 800 {
+            [0.12; 3]
+        } else if y < 1200 {
+            [0.012; 3]
+        } else {
+            [0.0; 3]
+        }
+    })
+}
+
+/// Lift in stops between two sRGB values (linear light).
+fn stops(before: f32, after: f32) -> f32 {
+    let lin = phr_imaging::color::srgb_to_linear;
+    (lin(after) / lin(before)).log2()
+}
+
+#[test]
+fn shadow_lift_opens_shadows_but_keeps_black_and_bright_areas() {
+    let p = ColorParams {
+        auto_exposure: false,
+        saturation: 1.0,
+        ..Default::default()
+    };
+    let (out, m, _) = color::correct(&shadow_scene(), &p);
+    let lift = m.shadow_lift.expect("lift measured");
+    let off = ColorParams {
+        shadow_lift: 0.0,
+        ..p.clone()
+    };
+    let (plain, m_off, _) = color::correct(&shadow_scene(), &off);
+    assert!(m_off.shadow_lift.is_none());
+    let ev = |x, y| stops(plain.px(x, y)[1], out.px(x, y)[1]);
+    let shadow = ev(1800, 400);
+    assert!(
+        (0.5..1.1).contains(&shadow),
+        "shadow lift {shadow} EV ({lift:?})"
+    );
+    let near_black = ev(1800, 1000);
+    assert!(
+        near_black < 0.3,
+        "near-black lifted by {near_black} EV ({lift:?})"
+    );
+    assert!(
+        out.px(1800, 1400)[1] < 0.01,
+        "black lifted: {:?}",
+        out.px(1800, 1400)
+    );
+    // edge-aware: bright pixels right next to the shadow stay as they were (no halo)
+    for x in [100, 1100, 1190, 1195, 1199] {
+        let (a, b) = (out.px(x, 400)[1], plain.px(x, 400)[1]);
+        assert!((a - b).abs() < 0.01, "halo at x={x}: {b} -> {a}");
+    }
+}
+
+#[test]
+fn shadow_lift_barely_touches_a_well_exposed_photo() {
+    let (_, m, _) = color::correct(&photo(1), &ColorParams::default());
+    let lift = m.shadow_lift.expect("lift measured");
+    assert!(lift.mean_ev < 0.15 && lift.lifted_share < 0.2, "{lift:?}");
+}
+
+#[test]
+fn shadow_lift_holds_back_grainy_shadows() {
+    // two equally dark shadows on the right: the upper one clean, the lower one mostly grain
+    let lin = |v: f32| ((v + 0.055) / 1.055).powf(2.4);
+    let enc = |v: f32| 1.055 * v.max(0.0).powf(1.0 / 2.4) - 0.055;
+    let mut rng = Rng(5);
+    let shadow = lin(0.12);
+    let img = Rgb32::from_fn(2400, 1600, |x, y| {
+        if x < 1200 {
+            [0.8; 3]
+        } else if y < 800 {
+            [0.12; 3]
+        } else {
+            [0.0; 3] // filled with grain below
+        }
+    });
+    let mut img = img;
+    for y in 800..1600 {
+        for x in 1200..2400 {
+            let v = enc(shadow * (1.0 + 0.5 * rng.normal() as f32).max(0.0));
+            img.set_px(x, y, [v; 3]);
+        }
+    }
+    let p = ColorParams {
+        auto_exposure: false,
+        saturation: 1.0,
+        neutralize_strength: 0.0,
+        ..Default::default()
+    };
+    let off = ColorParams {
+        shadow_lift: 0.0,
+        ..p.clone()
+    };
+    let (out, m, _) = color::correct(&img, &p);
+    let (plain, _, _) = color::correct(&img, &off);
+    let block_ev = |y0: usize| {
+        let mean = |im: &Rgb32| {
+            let mut s = 0f64;
+            for y in y0 + 200..y0 + 600 {
+                for x in 1500..2100 {
+                    s += lin(im.px(x, y)[1]) as f64;
+                }
+            }
+            s
+        };
+        (mean(&out) / mean(&plain)).log2()
+    };
+    let (clean, grainy) = (block_ev(0), block_ev(800));
+    let lift = m.shadow_lift.expect("lift measured");
+    assert!(
+        clean > 0.5,
+        "clean shadow lifted only {clean} EV ({lift:?})"
+    );
+    assert!(grainy < 0.25, "grainy shadow lifted {grainy} EV ({lift:?})");
+    assert!(lift.grain_held_share > 0.1, "{lift:?}");
+}
+
+#[test]
+fn shadow_lift_leaves_no_lit_rim_beside_a_bright_subject() {
+    // a bright block on the left, a grainy dark background (relative grain 0.35, like a flash
+    // background) on the right: the background right next to the block must be held back like the
+    // rest of it. At this test size the rim a mean-normalised grain measure leaves is ~5 px wide
+    // (~0.1 EV); on a full-size scan it is 40-130 px and up to a stop.
+    let lin = |v: f32| ((v + 0.055) / 1.055).powf(2.4);
+    let enc = |v: f32| 1.055 * v.max(0.0).powf(1.0 / 2.4) - 0.055;
+    let mut rng = Rng(11);
+    let shadow = lin(0.12);
+    let mut img = Rgb32::from_fn(
+        2400,
+        1600,
+        |x, _| if x < 1200 { [0.9; 3] } else { [0.0; 3] },
+    );
+    for y in 0..1600 {
+        for x in 1200..2400 {
+            let v = enc(shadow * (1.0 + 0.35 * rng.normal() as f32).max(0.0));
+            img.set_px(x, y, [v; 3]);
+        }
+    }
+    let p = ColorParams {
+        auto_exposure: false,
+        saturation: 1.0,
+        neutralize_strength: 0.0,
+        ..Default::default()
+    };
+    let off = ColorParams {
+        shadow_lift: 0.0,
+        ..p.clone()
+    };
+    let (out, _, _) = color::correct(&img, &p);
+    let (plain, _, _) = color::correct(&img, &off);
+    let band_ev = |x0: usize, x1: usize| {
+        let (mut a, mut b) = (0f64, 0f64);
+        for y in 400..1200 {
+            for x in x0..x1 {
+                a += lin(out.px(x, y)[1]) as f64;
+                b += lin(plain.px(x, y)[1]) as f64;
+            }
+        }
+        (a / b).log2()
+    };
+    for (x0, x1) in [(1201, 1206), (1206, 1240), (1700, 2100)] {
+        let ev = band_ev(x0, x1);
+        assert!(ev < 0.04, "background at x {x0}..{x1} lifted {ev} EV");
+    }
+}
+
+#[test]
+fn shadow_lift_brightens_without_amplifying_grain() {
+    // a clean shadow with fine grain (below the grain limit, so fully lifted): the lift must
+    // brighten it, but the grain's contrast in perceived lightness (cube root of luminance) must
+    // stay about the same; a plain gain k would raise it by k^(1/3)
+    let lin = |v: f32| ((v + 0.055) / 1.055).powf(2.4);
+    let enc = |v: f32| 1.055 * v.max(0.0).powf(1.0 / 2.4) - 0.055;
+    let mut rng = Rng(23);
+    let shadow = lin(0.12);
+    // a black patch at the bottom left keeps levels from stretching the shadow down to black
+    let mut img = Rgb32::from_fn(2400, 1600, |x, y| match (x < 1200, y < 1400) {
+        (true, true) => [0.8; 3],
+        _ => [0.0; 3],
+    });
+    for y in 0..1600 {
+        for x in 1200..2400 {
+            let v = enc(shadow * (1.0 + 0.08 * rng.normal() as f32).max(0.0));
+            img.set_px(x, y, [v; 3]);
+        }
+    }
+    let p = ColorParams {
+        auto_exposure: false,
+        saturation: 1.0,
+        neutralize_strength: 0.0,
+        ..Default::default()
+    };
+    let off = ColorParams {
+        shadow_lift: 0.0,
+        ..p.clone()
+    };
+    let (out, m, _) = color::correct(&img, &p);
+    let (plain, _, _) = color::correct(&img, &off);
+    // mean and pixel-to-pixel spread of cube-root luminance in the shadow's centre
+    let stats = |im: &Rgb32| {
+        let (mut sum, mut lsum, mut d2, mut n) = (0f64, 0f64, 0f64, 0f64);
+        for y in 400..1200 {
+            for x in 1500..2100 {
+                let a = lin(im.px(x, y)[1]) as f64;
+                let b = lin(im.px(x + 1, y)[1]) as f64;
+                sum += a;
+                lsum += a.cbrt();
+                d2 += (a.cbrt() - b.cbrt()).powi(2);
+                n += 1.0;
+            }
+        }
+        (sum / n, lsum / n, (d2 / n).sqrt())
+    };
+    let ((mean_o, _, grain_o), (mean_p, _, grain_p)) = (stats(&out), stats(&plain));
+    let ev = (mean_o / mean_p).log2();
+    let ratio = grain_o / grain_p;
+    assert!(ev > 0.5, "shadow lifted only {ev} EV ({:?})", m.shadow_lift);
+    assert!(
+        ratio < 1.06,
+        "grain contrast rose x{ratio} at {ev} EV (a plain gain gives x{})",
+        2f64.powf(ev / 3.0)
+    );
+}
+
 #[test]
 fn color_correction_survives_tiny_and_blank_images() {
     for (w, h) in [(0, 0), (0, 5), (1, 1), (1, 300), (300, 1), (9, 9)] {

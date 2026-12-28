@@ -16,18 +16,23 @@
 //!     moves the median brightness towards a target (dull or washed-out slides); intentionally
 //!     dark (night, stage, silhouette) and bright (snow, beach) scenes are left alone. Whichever
 //!     of the two brightens more is used;
-//!  4. optional saturation restore, gentle CLAHE local contrast and global gamma.
+//!  4. local shadow lift: shadows (well below middle gray), judged on their surroundings with an
+//!     edge-aware (guided) filter, are brightened in linear light, so detail in shadows opens
+//!     up without halos or a flat look; real black stays black and lifted color is damped;
+//!  5. optional saturation restore, gentle CLAHE local contrast and global gamma.
 //!
 //! All parameters are measured on a down-scaled, border-cropped copy and applied to the full image.
 
 use crate::config::{ColorParams, LevelsMode, NeutralizeMode};
 use crate::metrics::{StepReport, round, round_vec};
-use phr_imaging::buffer::{Image, Rgb32};
+use phr_imaging::buffer::reflect101;
+use phr_imaging::buffer::{Gray32, Image, Rgb32};
 use phr_imaging::clahe::clahe_u16;
 use phr_imaging::color::{
     Lab, lab_to_rgb, linear_to_srgb, luma601, rgb_to_lab, rgb_to_lab_px, srgb_to_linear,
 };
-use phr_imaging::resize::resize_max;
+use phr_imaging::filter::{box_blur, gaussian_kernel, separable};
+use phr_imaging::resize::{resize, resize_max};
 use phr_imaging::stats::{median, percentile, percentiles};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -548,6 +553,333 @@ fn apply_luts(img: &mut Rgb32, luts: &[Vec<f32>; 3]) {
     });
 }
 
+/// Local shadow lift summary (on the lift map).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ShadowLift {
+    /// mean lift over the picture, in stops
+    pub mean_ev: f64,
+    /// 95th percentile of the lift, in stops
+    pub p95_ev: f64,
+    /// share of the picture lifted by more than 0.25 stops
+    pub lifted_share: f64,
+    /// share of the picture that would be lifted but is mostly held back as grain
+    pub grain_held_share: f64,
+}
+
+/// Long edge of the map on which the surroundings are judged.
+const LIFT_MAP_EDGE: usize = 1024;
+/// Guided filter regularization (log2 luminance squared): small = strongly edge-preserving.
+const LIFT_EPS: f32 = 0.02;
+/// The lift fades out between these linear luminances of the surroundings (sRGB ~0.013 to ~0.07):
+/// below that, 8-bit scans hold hardly any tonal steps. Grainy dark areas (a flash background,
+/// a black suit) are held back by the grain check instead, so dark areas with real detail (a
+/// brick wall in shade) can still open up.
+const LIFT_BLACK: [f32; 2] = [0.001, 0.006];
+/// Long edge of the view on which grain is measured.
+const GRAIN_EDGE: usize = 4096;
+/// Full lift below this share of `shadow_grain_limit`.
+const GRAIN_FULL_RATIO: f32 = 0.56;
+/// Floor for the local mean when normalising grain (linear luminance ~ one 8-bit step at black).
+const GRAIN_FLOOR: f32 = 1e-4;
+/// Held-back areas are spread by this many map cells (k x k max).
+const GRAIN_SPREAD: usize = 5;
+/// The grain hold-back is smoothed with a Gaussian of this sigma (map cells), only ever lowering
+/// the lift, so held-back areas fade out softly instead of as square blocks.
+const HOLD_SIGMA: f64 = 2.0;
+/// Detail finer than this Gaussian sigma counts as grain: the lift brightens the local mean at this
+/// scale by the full gain k, but the deviations from it only by k^(2/3), which keeps their contrast
+/// in perceived lightness (L* ~ Y^(1/3)) about as it was. The sigma is 1.5 px on a scan with a
+/// `GRAIN_REF_EDGE` long edge (where edges are ~10 px wide) and scales with the scan size, within
+/// `GRAIN_SIGMA_RANGE`, so it stays below edge width on smaller scans too.
+const GRAIN_SIGMA: f64 = 1.5;
+const GRAIN_REF_EDGE: f64 = 13644.0;
+const GRAIN_SIGMA_RANGE: [f64; 2] = [0.7, 3.0];
+/// Rows per band when applying the lift; bands run in parallel.
+const APPLY_BAND: usize = 96;
+// a band's halo must come from its direct neighbours only: at least the largest kernel radius
+const _: () = assert!(APPLY_BAND >= 9);
+
+/// Gaussian kernel for the grain scale of a picture with this long edge (radius ~2.7 sigma).
+fn grain_kernel(long_edge: usize) -> Vec<f32> {
+    let sigma = (GRAIN_SIGMA * long_edge as f64 / GRAIN_REF_EDGE)
+        .clamp(GRAIN_SIGMA_RANGE[0], GRAIN_SIGMA_RANGE[1]);
+    gaussian_kernel(2 * (2.7 * sigma).ceil() as usize + 1, sigma)
+}
+
+/// Fine grain relative to brightness per lift-map cell: the RMS of (luminance - its 3x3 mean) /
+/// that 3x3 mean, measured on a 4096 px view and pooled over 7x7 map cells. Normalising per pixel
+/// keeps a bright subject next to a grainy background from hiding the grain (the background beside
+/// it would otherwise get a lit rim); a 5x5 max then carries held-back areas up to the subject.
+fn grain_map(img: &Rgb32, sw: usize, sh: usize) -> Option<Gray32> {
+    let work = resize_max(img, GRAIN_EDGE);
+    let (w, h) = work.dims();
+    let l = Gray32::from_vec(
+        w,
+        h,
+        work.as_slice()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|q| lin_luminance([0, 1, 2].map(|c| srgb_to_linear(q[c].clamp(0.0, 1.0)))))
+            .collect(),
+    )?;
+    let mean3 = box_blur(&l, 3);
+    let rel2 = Gray32::from_vec(
+        w,
+        h,
+        l.as_slice()
+            .iter()
+            .zip(mean3.as_slice())
+            .map(|(a, b)| {
+                let d = (a - b) / b.max(GRAIN_FLOOR);
+                d * d
+            })
+            .collect(),
+    )?;
+    let m2 = box_blur(&resize(&rel2, sw, sh), 7);
+    let cv = Gray32::from_vec(
+        sw,
+        sh,
+        m2.as_slice().iter().map(|v| v.max(0.0).sqrt()).collect(),
+    )?;
+    Some(max_filter(&cv, GRAIN_SPREAD))
+}
+
+/// Separable k x k maximum (k odd), clamped at the borders.
+fn max_filter(src: &Gray32, k: usize) -> Gray32 {
+    let (w, h) = src.dims();
+    let r = k / 2;
+    let s = src.as_slice();
+    let mut tmp = vec![0f32; s.len()];
+    for y in 0..h {
+        let row = &s[y * w..(y + 1) * w];
+        for x in 0..w {
+            tmp[y * w + x] = row[x.saturating_sub(r)..(x + r + 1).min(w)]
+                .iter()
+                .fold(f32::MIN, |a, &b| a.max(b));
+        }
+    }
+    let mut out = vec![0f32; s.len()];
+    for y in 0..h {
+        for x in 0..w {
+            out[y * w + x] = (y.saturating_sub(r)..(y + r + 1).min(h))
+                .map(|yy| tmp[yy * w + x])
+                .fold(f32::MIN, f32::max);
+        }
+    }
+    Gray32::from_vec(w, h, out).expect("same dims")
+}
+
+fn lin_luminance(l: [f32; 3]) -> f32 {
+    0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+}
+
+/// Self-guided filter (He et al.): edge-aware local mean of `g` with radius `r`.
+fn guided_self(g: &Gray32, r: usize, eps: f32) -> Gray32 {
+    let k = 2 * r + 1;
+    let (w, h) = g.dims();
+    let sq = Gray32::from_vec(w, h, g.as_slice().iter().map(|v| v * v).collect()).expect("size");
+    let m = box_blur(g, k);
+    let m2 = box_blur(&sq, k);
+    let n = g.len_px();
+    let (mut a, mut b) = (vec![0f32; n], vec![0f32; n]);
+    for i in 0..n {
+        let mi = m.as_slice()[i];
+        let var = (m2.as_slice()[i] - mi * mi).max(0.0);
+        a[i] = var / (var + eps);
+        b[i] = mi - a[i] * mi;
+    }
+    let ma = box_blur(&Gray32::from_vec(w, h, a).expect("size"), k);
+    let mb = box_blur(&Gray32::from_vec(w, h, b).expect("size"), k);
+    Gray32::from_vec(
+        w,
+        h,
+        (0..n)
+            .map(|i| ma.as_slice()[i] * g.as_slice()[i] + mb.as_slice()[i])
+            .collect(),
+    )
+    .expect("size")
+}
+
+/// Lift in stops for a surroundings value `base` (log2 linear luminance).
+fn lift_for(base: f32, p: &ColorParams) -> f32 {
+    let start = 0.18f32.log2() - p.shadow_lift_below_ev as f32;
+    let lift = ((start - base) * p.shadow_lift as f32).clamp(0.0, p.max_shadow_lift_ev as f32);
+    let (lo, hi) = (LIFT_BLACK[0].log2(), LIFT_BLACK[1].log2());
+    let t = ((base - lo) / (hi - lo)).clamp(0.0, 1.0);
+    lift * t * t * (3.0 - 2.0 * t)
+}
+
+/// Multiplies linear RGB by the gain map (bilinear per pixel) in a grain-preserving way: the
+/// local mean at `GRAIN_SIGMA` gets the full gain k, the grain around it k^(2/3). Lifted areas
+/// also lose `damping` of their color per stop. Runs in row bands with a small halo, so no full
+/// float copy of the picture is needed.
+fn apply_lift(img: &mut Rgb32, gain: &Gray32, damping: f32) {
+    apply_lift_in_bands(img, gain, damping, APPLY_BAND);
+}
+
+fn apply_lift_in_bands(img: &mut Rgb32, gain: &Gray32, damping: f32, band_rows: usize) {
+    let (w, h) = img.dims();
+    let (sw, sh) = gain.dims();
+    let (fx, fy) = (sw as f32 / w as f32, sh as f32 / h as f32);
+    let kern = grain_kernel(w.max(h));
+    let r = kern.len() / 2;
+    debug_assert!(band_rows >= r);
+    let stride = w * 3;
+    let bands = h.div_ceil(band_rows);
+    // the original rows just outside each band, kept before any band changes
+    let halo: Vec<(Vec<f32>, Vec<f32>)> = {
+        let src = img.as_slice();
+        (0..bands)
+            .map(|b| {
+                let y0 = b * band_rows;
+                let y1 = (y0 + band_rows).min(h);
+                (
+                    src[y0.saturating_sub(r) * stride..y0 * stride].to_vec(),
+                    src[y1 * stride..(y1 + r).min(h) * stride].to_vec(),
+                )
+            })
+            .collect()
+    };
+    let gain_at = |x: usize, y: usize| {
+        let syf = ((y as f32 + 0.5) * fy - 0.5).clamp(0.0, (sh - 1) as f32);
+        let (y0, ty) = (syf as usize, syf.fract());
+        let y1 = (y0 + 1).min(sh - 1);
+        let sxf = ((x as f32 + 0.5) * fx - 0.5).clamp(0.0, (sw - 1) as f32);
+        let (x0, tx) = (sxf as usize, sxf.fract());
+        let x1 = (x0 + 1).min(sw - 1);
+        let top = gain.get(x0, y0) * (1.0 - tx) + gain.get(x1, y0) * tx;
+        let bot = gain.get(x0, y1) * (1.0 - tx) + gain.get(x1, y1) * tx;
+        top * (1.0 - ty) + bot * ty
+    };
+    img.as_mut_slice()
+        .par_chunks_mut(band_rows * stride)
+        .enumerate()
+        .for_each(|(b, band)| {
+            let y0 = b * band_rows;
+            let rows = band.len() / stride;
+            let gains: Vec<f32> = (0..rows * w).map(|i| gain_at(i % w, y0 + i / w)).collect();
+            if gains.iter().all(|&k| k <= 1.0001) {
+                return;
+            }
+            let (above, below) = &halo[b];
+            let na = above.len() / stride;
+            let ext = na + rows + below.len() / stride;
+            let lin: Vec<f32> = above
+                .iter()
+                .chain(band.iter())
+                .chain(below.iter())
+                .map(|&v| srgb_to_linear(v.clamp(0.0, 1.0)))
+                .collect();
+            let mut tmp = vec![0f32; lin.len()];
+            for yy in 0..ext {
+                let src = &lin[yy * stride..(yy + 1) * stride];
+                let dst = &mut tmp[yy * stride..(yy + 1) * stride];
+                for x in 0..w {
+                    let mut acc = [0f32; 3];
+                    for (t, &wt) in kern.iter().enumerate() {
+                        let xx = reflect101(x as isize + t as isize - r as isize, w);
+                        for c in 0..3 {
+                            acc[c] += src[xx * 3 + c] * wt;
+                        }
+                    }
+                    dst[x * 3..x * 3 + 3].copy_from_slice(&acc);
+                }
+            }
+            for y in 0..rows {
+                let yy = na + y;
+                for x in 0..w {
+                    let k = gains[y * w + x];
+                    if k <= 1.0001 {
+                        continue;
+                    }
+                    let mut m = [0f32; 3];
+                    for (t, &wt) in kern.iter().enumerate() {
+                        let ry = (yy + t).saturating_sub(r).min(ext - 1);
+                        for c in 0..3 {
+                            m[c] += tmp[ry * stride + x * 3 + c] * wt;
+                        }
+                    }
+                    let i = yy * stride + x * 3;
+                    let kd = k.powf(2.0 / 3.0);
+                    let mut o = [0, 1, 2].map(|c| k * m[c] + kd * (lin[i + c] - m[c]));
+                    if damping > 0.0 {
+                        let l = lin_luminance(o);
+                        let keep = (1.0 - damping * k.log2()).clamp(0.0, 1.0);
+                        o = o.map(|v| l + (v - l) * keep);
+                    }
+                    let q = &mut band[y * stride + x * 3..y * stride + x * 3 + 3];
+                    for c in 0..3 {
+                        q[c] = linear_to_srgb(o[c].clamp(0.0, 1.0));
+                    }
+                }
+            }
+        });
+}
+
+/// Brighten shadows locally (see module docs). The surroundings are judged on a down-scaled
+/// map and sampled bilinearly per pixel, so the cost on the full image is one pass.
+fn local_shadow_lift(img: &mut Rgb32, p: &ColorParams) -> Option<ShadowLift> {
+    let small = resize_max(img, LIFT_MAP_EDGE);
+    let (sw, sh) = small.dims();
+    let g = Gray32::from_vec(
+        sw,
+        sh,
+        small
+            .as_slice()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|q| {
+                let l = lin_luminance([0, 1, 2].map(|c| srgb_to_linear(q[c].clamp(0.0, 1.0))));
+                l.max(1e-5).log2()
+            })
+            .collect(),
+    )?;
+    let r = ((p.shadow_lift_radius * sw.max(sh) as f64).round() as usize).max(1);
+    let base = guided_self(&g, r, LIFT_EPS);
+    let mut lifts: Vec<f32> = base.as_slice().iter().map(|&b| lift_for(b, p)).collect();
+    let n = lifts.len() as f64;
+    let mut held_back = 0usize;
+    if p.shadow_grain_limit > 0.0 && lifts.iter().any(|&v| v > 0.0) {
+        let grain = grain_map(img, sw, sh)?;
+        let hi = p.shadow_grain_limit as f32;
+        let lo = hi * GRAIN_FULL_RATIO;
+        let keep: Vec<f32> = grain
+            .as_slice()
+            .iter()
+            .map(|&cv| {
+                let t = ((cv - lo) / (hi - lo)).clamp(0.0, 1.0);
+                1.0 - t * t * (3.0 - 2.0 * t)
+            })
+            .collect();
+        let kern = gaussian_kernel(2 * (3.0 * HOLD_SIGMA).ceil() as usize + 1, HOLD_SIGMA);
+        let soft = separable(&Gray32::from_vec(sw, sh, keep.clone())?, &kern, &kern);
+        // only ever lower the keep: a held-back area fades out softly into its surroundings, but
+        // an unheld bright neighbour cannot reopen the dark edge beside it
+        for ((v, &hard), &soft) in lifts.iter_mut().zip(&keep).zip(soft.as_slice()) {
+            let keep = hard.min(soft);
+            if *v > 0.25 && keep < 0.5 {
+                held_back += 1;
+            }
+            *v *= keep;
+        }
+    }
+    let summary = ShadowLift {
+        mean_ev: round(lifts.iter().map(|&v| v as f64).sum::<f64>() / n, 2),
+        p95_ev: round(percentile(&mut lifts.clone(), 95.0), 2),
+        lifted_share: round(lifts.iter().filter(|&&v| v > 0.25).count() as f64 / n, 3),
+        grain_held_share: round(held_back as f64 / n, 3),
+    };
+    if lifts.iter().all(|&v| v <= 0.0) {
+        return Some(summary);
+    }
+    lifts.iter_mut().for_each(|v| *v = v.exp2());
+    let gain = Gray32::from_vec(sw, sh, lifts)?;
+    apply_lift(img, &gain, p.shadow_color_damping as f32);
+    Some(summary)
+}
+
 /// Exposure boost of linear luminance `l` by factor `k` with a soft shoulder (extended Reinhard
 /// with white point `k`): ~`l * k` for dark tones, 1 stays 1.
 fn shoulder(l: f32, k: f32) -> f32 {
@@ -637,6 +969,7 @@ pub struct ColorMetrics {
     /// curve mode: the gray anchors per brightness band
     pub gray_anchors: Vec<GrayAnchor>,
     pub exposure: Exposure,
+    pub shadow_lift: Option<ShadowLift>,
     pub cast_before_ab: Cast,
     pub cast_after_ab: Cast,
     pub cast_bands_after: CastBands,
@@ -803,7 +1136,12 @@ pub fn correct(img: &Rgb32, p: &ColorParams) -> (Rgb32, ColorMetrics, Vec<String
         }
     }
 
-    // 4. global gamma, saturation, local contrast
+    // 4. local shadow lift
+    let shadow_lift = (p.shadow_lift > 0.0 && p.max_shadow_lift_ev > 0.0)
+        .then(|| local_shadow_lift(&mut out, p))
+        .flatten();
+
+    // 5. global gamma, saturation, local contrast
     if p.gamma != 1.0 {
         powf_img(&mut out, [p.gamma as f32; 3]);
     }
@@ -873,6 +1211,7 @@ pub fn correct(img: &Rgb32, p: &ColorParams) -> (Rgb32, ColorMetrics, Vec<String
         gamma_rgb: round_vec(&gammas, 3),
         gray_anchors: anchors,
         exposure,
+        shadow_lift,
         cast_before_ab: cast_before,
         cast_after_ab: cast_after,
         cast_bands_after: banded_cast(&view_after),
@@ -885,6 +1224,41 @@ pub fn correct(img: &Rgb32, p: &ColorParams) -> (Rgb32, ColorMetrics, Vec<String
 
 pub fn report(m: &ColorMetrics, warnings: Vec<String>) -> StepReport {
     StepReport::new(m).with_warnings(warnings)
+}
+
+#[cfg(test)]
+mod lift_tests {
+    use super::*;
+
+    /// Processing in row bands must give the same picture as one band over the whole image.
+    #[test]
+    fn banded_lift_matches_whole_image() {
+        // deterministic pseudo-random grain from the pixel position
+        let noise = |x: usize, y: usize, c: usize| {
+            let mut v = (x as u32).wrapping_mul(73_856_093)
+                ^ (y as u32).wrapping_mul(19_349_663)
+                ^ (c as u32).wrapping_mul(83_492_791);
+            v ^= v >> 13;
+            v = v.wrapping_mul(0x5bd1_e995);
+            v ^= v >> 15;
+            (v as f32 / u32::MAX as f32) * 0.1
+        };
+        let img = Rgb32::from_fn(300, 250, |x, y| {
+            let base = if x < 150 { 0.1 } else { 0.6 };
+            [0, 1, 2].map(|c| base + noise(x, y, c))
+        });
+        let gain = Gray32::from_fn(30, 25, |x, y| [1.0 + ((x + y) % 7) as f32 * 0.3]);
+        let (mut banded, mut whole) = (img.clone(), img);
+        apply_lift_in_bands(&mut banded, &gain, 0.2, 16);
+        apply_lift_in_bands(&mut whole, &gain, 0.2, 250);
+        let diff = banded
+            .as_slice()
+            .iter()
+            .zip(whole.as_slice())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(diff < 1e-6, "bands differ from the whole image by {diff}");
+    }
 }
 
 #[cfg(test)]
