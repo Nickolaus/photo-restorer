@@ -513,6 +513,7 @@ dependencies = [
  "ort",
  "phr-core",
  "phr-imaging",
+ "phr-io",
  "serde",
  "tempfile",
  "thiserror",

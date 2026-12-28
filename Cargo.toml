@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 phr-core = { path = "crates/phr-core" }
 phr-imaging = { path = "crates/phr-imaging" }
+phr-io = { path = "crates/phr-io" }
 
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 font8x8 = "0.3"
