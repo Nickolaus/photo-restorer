@@ -297,7 +297,12 @@ const PERCENTILES: &[&str] = &[
     "color.light_source_percentile",
 ];
 /// Step numbers that must be above 0 (divisors, gains, the gamma exponent).
-const POSITIVE: &[&str] = &["dust.reference_long_edge", "color.max_gain", "color.gamma"];
+const POSITIVE: &[&str] = &[
+    "dust.reference_long_edge",
+    "color.max_gain",
+    "color.gamma",
+    "color.exposure_target",
+];
 
 /// All numbers of a `steps` table with their dotted key.
 fn numbers(v: &toml::Value, key: &str, out: &mut Vec<(String, f64)>) {
@@ -330,6 +335,10 @@ fn check_steps(s: &Steps) -> Result<(), ConfigError> {
         let k = k.as_str();
         if !x.is_finite() || *x < 0.0 {
             return Err(bad(k, "a finite number >= 0"));
+        }
+        // the steps calculate in f32, where extreme values turn into 0, infinity and NaN
+        if *x != 0.0 && !(1e-6..=1e6).contains(x) {
+            return Err(bad(k, "0 or between 1e-6 and 1e6"));
         }
         if SHARES.contains(&k) && *x > 1.0 {
             return Err(bad(k, "0..1"));
@@ -364,6 +373,22 @@ fn check_steps(s: &Steps) -> Result<(), ConfigError> {
             "below 0.5 (share cut from each side)",
         ));
     }
+    for (k, shift) in [
+        ("color.max_gamma_shift", s.color.max_gamma_shift),
+        ("color.max_exposure_shift", s.color.max_exposure_shift),
+    ] {
+        if shift >= 1.0 {
+            return Err(bad(k, "below 1 (the gamma stays above 0)"));
+        }
+    }
+    for (k, ev) in [
+        ("color.max_exposure_ev", s.color.max_exposure_ev),
+        ("color.max_shadow_lift_ev", s.color.max_shadow_lift_ev),
+    ] {
+        if ev > 10.0 {
+            return Err(bad(k, "0..10 stops"));
+        }
+    }
     if s.color.max_gain < 1.0 {
         return Err(bad("color.max_gain", ">= 1"));
     }
@@ -373,8 +398,14 @@ fn check_steps(s: &Steps) -> Result<(), ConfigError> {
             s.color.black_percentile < s.color.white_percentile,
         ),
         (
-            "color.exposure_min <= exposure_max",
-            s.color.exposure_min <= s.color.exposure_max,
+            "color.black_percentile < light_source_percentile",
+            s.color.black_percentile < s.color.light_source_percentile,
+        ),
+        // a target outside this range would darken dark slides or brighten washed-out ones
+        (
+            "color.exposure_min <= exposure_target <= exposure_max",
+            s.color.exposure_min <= s.color.exposure_target
+                && s.color.exposure_target <= s.color.exposure_max,
         ),
         (
             "denoise.noise_floor <= noise_full",
@@ -437,10 +468,10 @@ steps = { faces = { enabled = true } }
 inbox = { root = "lab" }
 [[overrides]]
 match = "a/*"
-steps = { color = { exposure_min = 0.6 } }
+steps = { denoise = { noise_floor = 0.012 } }
 [[overrides]]
 match = "*/b.jpg"
-steps = { color = { exposure_max = 0.4 } }
+steps = { denoise = { noise_full = 0.01 } }
 "#;
         let cfg = Config::from_toml(text, &t.path().join("c.toml")).unwrap();
         assert!(cfg.steps_for("a/a.jpg").is_ok() && cfg.steps_for("c/b.jpg").is_ok());
@@ -469,6 +500,17 @@ steps = { color = { exposure_max = 0.4 } }
             "[steps.color]\nwhite_percentile = 101",
             "[steps.color]\nblack_percentile = 99.95",
             "[steps.denoise]\nstrength_luma = 1.5",
+            "[steps.color]\nsaturation = 1e40",
+            "[steps.color]\nsaturation = 1e38",
+            "[steps.color]\nshadow_grain_limit = 1e-50",
+            "[steps.color]\nmax_exposure_ev = 128",
+            "[steps.color]\nmax_shadow_lift_ev = 128",
+            "[steps.color]\nmax_gamma_shift = 1.0",
+            "[steps.color]\nmax_exposure_shift = 1.0",
+            "[steps.color]\nexposure_target = 0.2",
+            "[steps.color]\nexposure_target = 0.7",
+            "[steps.color]\nexposure_min = 0.0\nexposure_target = 0.0",
+            "[steps.color]\nlight_source_percentile = 0.05",
             "[steps.dust]\nmax_spot_px = -4.0",
             "[[overrides]]\nmatch = \"a/*\"\nsteps = { color = { exposure_min = 0.9 } }",
             "[inbox]\npoll_seconds = nan",
