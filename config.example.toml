@@ -18,7 +18,7 @@ device = "auto"                    # auto | cuda | cuda:N | cpu
 workers = "auto"                   # images processed in parallel by the CPU stages (auto = half the cores, max 8)
 
 [runtime]                          # GPU runtime: onnxruntime + CUDA/cuDNN/TensorRT (`phr runtime download`)
-# dir = "runtime"                  # default: runtime/ next to phr(.exe), then ./runtime
+# dir = "runtime"                  # default: runtime/ next to phr(.exe)
 tensorrt = true                    # ~2x faster denoising; the first run builds engines (minutes, cached)
 
 [steps.dust]                       # detection of dust, hairs, scratches -> mask

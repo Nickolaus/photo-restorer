@@ -1,0 +1,21 @@
+[package]
+name = "phr-infer"
+description = "ONNX Runtime adapters: LaMa, SCUNet, CodeFormer, YuNet; session factory (TensorRT/CUDA/CPU)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+phr-core.workspace = true
+phr-imaging.workspace = true
+ort.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

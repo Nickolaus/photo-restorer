@@ -159,7 +159,7 @@ impl<'de> Deserialize<'de> for Workers {
 #[serde(deny_unknown_fields, default)]
 pub struct RuntimeCfg {
     /// folder with onnxruntime(.dll|.so) and the GPU libraries (default: `runtime/` next to the
-    /// executable, then `./runtime`; `phr runtime download` fills it)
+    /// executable; `phr runtime download` fills it)
     pub dir: Option<PathBuf>,
     /// use TensorRT when available (about 2x faster denoising; first run builds engines, minutes)
     pub tensorrt: bool,
