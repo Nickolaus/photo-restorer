@@ -1,11 +1,12 @@
 //! Behaviour of the restoration steps on synthetic images.
 
-use phr_core::config::{BorderParams, DustParams, Polarity};
-use phr_core::steps::{border, dust};
+use phr_core::config::{BorderParams, DenoiseParams, DustParams, Polarity};
+use phr_core::steps::{border, denoise, dust};
 use phr_core::units::RefPx;
 use phr_imaging::buffer::{Mask, Rgb8, Rgb32};
 use phr_imaging::ccl::connected_components;
 use phr_imaging::draw::draw_text;
+use phr_imaging::filter::gaussian_blur;
 
 struct Rng(u64);
 impl Rng {
@@ -1315,4 +1316,74 @@ fn a_deep_corner_smear_that_the_neighbour_cuts_off_is_not_reported() {
     let (trim, m, warnings) = border::detect(&img, &p);
     assert!(trim.bottom >= 60, "the wedge is cut off: {m:?}");
     assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+fn grainy(sigma: f32, seed: u64) -> Rgb32 {
+    let base = gaussian_blur(&scene_n(2400, 1600, 3, 0.0), 3, 0.45);
+    let mut rng = Rng(seed);
+    let (w, h) = base.dims();
+    let g = phr_imaging::buffer::Gray32::from_vec(
+        w,
+        h,
+        (0..w * h).map(|_| rng.normal() as f32 * sigma).collect(),
+    )
+    .unwrap();
+    let g = gaussian_blur(&g, 5, 0.7);
+    Rgb32::from_fn(w, h, |x, y| {
+        base.px(x, y).map(|v| (v + g.get(x, y)).clamp(0.0, 1.0))
+    })
+}
+
+#[test]
+fn noise_measure_follows_grain() {
+    let p = DenoiseParams::default();
+    let levels: Vec<f64> = [0.0, 0.006, 0.012, 0.024]
+        .iter()
+        .map(|&s| denoise::noise_levels(&grainy(s, 1)).luma)
+        .collect();
+    assert!(levels[0] < p.noise_floor, "{levels:?}");
+    assert!(
+        levels.windows(2).all(|w| w[0] <= w[1]) && levels[3] > 3.0 * levels[1],
+        "{levels:?}"
+    );
+}
+
+#[test]
+fn denoise_strength_scales_with_grain_and_clean_images_are_skipped() {
+    let p = DenoiseParams::default();
+    let out = denoise::denoise(&grainy(0.0, 1), &p, None).unwrap();
+    assert!(out.image.is_none() && out.metrics.method.starts_with("skipped"));
+    let (sl_mid, _) = denoise::effective_strengths(denoise::noise_levels(&grainy(0.012, 2)), &p);
+    let (sl_hi, sc_hi) = denoise::effective_strengths(denoise::noise_levels(&grainy(0.04, 3)), &p);
+    assert!(
+        0.0 < sl_mid && sl_mid < sl_hi && sl_hi == p.strength_luma && sc_hi == p.strength_chroma,
+        "{sl_mid} {sl_hi}"
+    );
+    let fixed = denoise::effective_strengths(
+        denoise::NoiseLevels {
+            luma: 0.0,
+            chroma: 0.0,
+        },
+        &DenoiseParams {
+            adaptive: false,
+            ..p.clone()
+        },
+    );
+    assert_eq!(fixed, (p.strength_luma, p.strength_chroma));
+}
+
+#[test]
+fn nlmeans_fallback_reduces_grain() {
+    let img = grainy(0.03, 4).crop(0, 0, 400, 300);
+    let p = DenoiseParams {
+        method: phr_core::config::DenoiseMethod::Nlmeans,
+        ..Default::default()
+    };
+    let out = denoise::denoise(&img, &p, None).unwrap();
+    let after = out.metrics.noise_after.unwrap().luma;
+    assert!(
+        after < 0.8 * out.metrics.noise_before.unwrap().luma,
+        "{:?}",
+        out.metrics
+    );
 }
