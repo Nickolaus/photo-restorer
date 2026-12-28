@@ -1,0 +1,17 @@
+[package]
+name = "phr-io"
+description = "Adapters for files: image decode/encode (TIFF, JPEG, PNG), ICC, ExifTool, atomic writes, hashing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
