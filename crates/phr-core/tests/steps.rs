@@ -1563,6 +1563,96 @@ fn exposure_boost_keeps_black_black() {
 }
 
 #[test]
+fn exposure_boost_stops_where_a_channel_is_full() {
+    // a dark room with a strongly red object whose red is nearly full already
+    let red = [0.9, 0.3, 0.25];
+    let img = Rgb32::from_fn(768, 512, |x, y| {
+        let u = x as f32 / 768.0;
+        if (0.85..0.91).contains(&u) {
+            [1.0; 3]
+        } else if (300..380).contains(&x) && (200..280).contains(&y) {
+            red
+        } else {
+            [0.02 + 0.22 * u; 3]
+        }
+    });
+    let (out, m, _) = color::correct(&img, &ColorParams::default());
+    assert!(m.exposure.ev > 1.0, "{:?}", m.exposure);
+    let lin = phr_imaging::color::srgb_to_linear;
+    let after = out.px(340, 240);
+    assert!(after[0] < 0.999, "red clipped: {after:?}");
+    let share = |p: [f32; 3]| lin(p[1]) / lin(p[0]);
+    let grown = share([after[0], after[1], after[2]]) / share(red);
+    assert!(grown < 1.3, "red washed out by {grown:.2}: {after:?}");
+}
+
+#[test]
+fn more_saturation_does_not_fill_a_channel() {
+    let p = ColorParams {
+        levels_strength: 0.0,
+        neutralize_strength: 0.0,
+        auto_exposure: false,
+        shadow_lift: 0.0,
+        saturation: 1.5,
+        ..Default::default()
+    };
+    let chroma = |c: [f32; 3]| {
+        let lab = phr_imaging::color::rgb_to_lab_px(c);
+        lab[1].hypot(lab[2])
+    };
+    let run = |c: [f32; 3]| color::correct(&Rgb32::filled(60, 60, c), &p).0.px(30, 30);
+    let bright = run([0.97, 0.5, 0.4]);
+    assert!(bright[0] < 0.999, "red clipped: {bright:?}");
+    // a color with room still gets the full increase
+    let dull = [0.5, 0.4, 0.35];
+    let gain = chroma(run(dull)) / chroma(dull);
+    assert!((gain - 1.5).abs() < 0.02, "{gain}");
+}
+
+#[test]
+fn saturation_is_limited_by_the_color_after_local_contrast() {
+    let p = |contrast_clahe, saturation| ColorParams {
+        levels_strength: 0.0,
+        neutralize_strength: 0.0,
+        auto_exposure: false,
+        shadow_lift: 0.0,
+        contrast_clahe,
+        saturation,
+        ..Default::default()
+    };
+    let img = Rgb32::from_fn(300, 300, |x, y| {
+        let l = 0.6 + 0.3 * (x + y) as f32 / 600.0;
+        [l, 0.8 * l, 0.75 * l]
+    });
+    let (contrast, ..) = color::correct(&img, &p(2.0, 1.0));
+    let (in_turn, ..) = color::correct(&contrast, &p(0.0, 1.5));
+    let (at_once, ..) = color::correct(&img, &p(2.0, 1.5));
+    let diff = at_once
+        .as_slice()
+        .iter()
+        .zip(in_turn.as_slice())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    assert!(diff < 1e-3, "differs by {diff}");
+}
+
+#[test]
+fn less_saturation_also_reaches_bright_colors() {
+    let img = Rgb32::from_fn(300, 300, |_, _| [0.95, 0.57, 0.475]);
+    let p = ColorParams {
+        levels_strength: 0.0,
+        neutralize_strength: 0.0,
+        auto_exposure: false,
+        shadow_lift: 0.0,
+        saturation: 0.0,
+        ..Default::default()
+    };
+    let (out, ..) = color::correct(&img, &p);
+    let lab = phr_imaging::color::rgb_to_lab_px(out.px(150, 150));
+    assert!(lab[1].hypot(lab[2]) < 1.0, "{lab:?}");
+}
+
+#[test]
 fn a_dark_subject_before_a_dark_background_is_boosted() {
     // a flash picture: the background makes it a low-key scene, but unlike at night there are
     // mid-tones, and they belong to the subject

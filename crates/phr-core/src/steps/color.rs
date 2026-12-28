@@ -19,7 +19,8 @@
 //!  4. local shadow lift: shadows (well below middle gray), judged on their surroundings with an
 //!     edge-aware (guided) filter, are brightened in linear light, so detail in shadows opens
 //!     up without halos or a flat look; real black stays black and lifted color is damped;
-//!  5. optional saturation restore, gentle CLAHE local contrast and global gamma.
+//!  5. optional saturation restore (an increase fades out near full channels), gentle CLAHE local
+//!     contrast and global gamma.
 //!
 //! All parameters are measured on a down-scaled, border-cropped copy and applied to the full image.
 
@@ -37,7 +38,7 @@ use phr_imaging::stats::{median, percentile, percentiles};
 use rayon::prelude::*;
 use serde::Serialize;
 
-pub const VERSION: &str = "24";
+pub const VERSION: &str = "27";
 
 fn analysis_view(img: &Rgb32, margin: f64) -> Rgb32 {
     let small = resize_max(img, 1024);
@@ -880,20 +881,29 @@ fn local_shadow_lift(img: &mut Rgb32, p: &ColorParams) -> Option<ShadowLift> {
     Some(summary)
 }
 
-/// Exposure boost of linear luminance `l` by factor `k` with a soft shoulder (extended Reinhard
+/// More saturation fades out over the last part of the range of a pixel's strongest channel, where it
+/// would only clip that channel. Less saturation applies everywhere.
+const SATURATION_ROOM: f32 = 0.2;
+
+/// Exposure boost of the linear value `l` by factor `k` with a soft shoulder (extended Reinhard
 /// with white point `k`): ~`l * k` for dark tones, 1 stays 1.
 fn shoulder(l: f32, k: f32) -> f32 {
     let x = l * k;
     x * (1.0 + x / (k * k)) / (1.0 + x)
 }
 
-/// Apply the exposure boost to every pixel: linear luminance through the shoulder, RGB scaled by
-/// the same ratio (keeps the hue).
+/// Apply the exposure boost to every pixel: its strongest channel goes through the shoulder, RGB is
+/// scaled by the same ratio. So no channel runs full and the color keeps its hue and saturation;
+/// judged on the luminance, a strong red or lit skin clipped in the red channel and glared.
 fn boost(img: &mut Rgb32, k: f32) {
     img.as_mut_slice().par_chunks_exact_mut(3).for_each(|p| {
         let lin = [0, 1, 2].map(|c| srgb_to_linear(p[c].clamp(0.0, 1.0)));
-        let l = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
-        let ratio = if l > 1e-6 { shoulder(l, k) / l } else { k };
+        let top = lin[0].max(lin[1]).max(lin[2]);
+        let ratio = if top > 1e-6 {
+            shoulder(top, k) / top
+        } else {
+            k
+        };
         for c in 0..3 {
             p[c] = linear_to_srgb((lin[c] * ratio).min(1.0));
         }
@@ -1163,13 +1173,19 @@ pub fn correct(img: &Rgb32, p: &ColorParams) -> (Rgb32, ColorMetrics, Vec<String
                 .par_chunks_exact_mut(3)
                 .zip(eq.as_slice().par_iter())
                 .for_each(|(q, &v)| q[0] = v as f32 / 65535.0 * 100.0);
+            out = lab_to_rgb(&Lab(lab.clone())); // the saturation below looks at the new color
         }
         if p.saturation != 1.0 {
-            let s = p.saturation as f32;
-            lab.as_mut_slice().par_chunks_exact_mut(3).for_each(|q| {
-                q[1] *= s;
-                q[2] *= s;
-            });
+            let s = p.saturation as f32 - 1.0;
+            lab.as_mut_slice()
+                .par_chunks_exact_mut(3)
+                .zip(out.as_slice().par_chunks_exact(3))
+                .for_each(|(q, o)| {
+                    let room = (1.0 - o[0].max(o[1]).max(o[2])) / SATURATION_ROOM;
+                    let k = 1.0 + if s > 0.0 { s * room.clamp(0.0, 1.0) } else { s };
+                    q[1] *= k;
+                    q[2] *= k;
+                });
         }
         out = lab_to_rgb(&Lab(lab));
         out.clamp01();
