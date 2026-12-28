@@ -20,10 +20,12 @@ pub trait Inpainter: Send {
     fn fingerprint(&self) -> String;
 }
 
-/// Denoises one tile (SCUNet). Tiles are at most [`Denoiser::max_tile`] in each dimension.
+/// Denoises one square tile (SCUNet) of [`Denoiser::tile_size`] pixels per side.
 pub trait Denoiser: Send {
-    fn denoise_tile(&mut self, tile: &Rgb32) -> PortResult<Rgb32>;
-    fn max_tile(&self) -> usize;
+    /// `planes`: the R, G and B planes one after the other. The result has the same layout; its
+    /// values can lie slightly outside [0, 1].
+    fn denoise_tile(&mut self, planes: Vec<f32>) -> PortResult<Vec<f32>>;
+    fn tile_size(&self) -> usize;
     fn fingerprint(&self) -> String;
 }
 
