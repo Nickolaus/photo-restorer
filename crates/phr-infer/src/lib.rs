@@ -2,8 +2,10 @@
 //! factory that picks the fastest available execution provider (TensorRT → CUDA → CPU).
 #![forbid(unsafe_code)]
 
+pub mod lama;
 pub mod runtime;
 pub mod session;
+mod tensor;
 
 pub use runtime::{RuntimeInfo, find_runtime_dir, init_runtime, runtime_library_name};
 pub use session::{Provider, SessionFactory, SessionSpec};
