@@ -1,5 +1,5 @@
 //! File adapters: image decoding (EXIF orientation applied, ICC kept), 16-bit TIFF and JPEG
-//! writers with ICC, PNG masks, checkpoint images, atomic writes, hashing.
+//! writers with ICC, PNG masks, checkpoint images, ExifTool metadata copy, atomic writes, hashing.
 //!
 //! Internal image representation everywhere: RGB f32 in [0, 1], sRGB/profile-encoded (not linear).
 #![forbid(unsafe_code)]
@@ -7,6 +7,7 @@
 pub mod atomic;
 pub mod decode;
 pub mod encode;
+pub mod exiftool;
 pub mod hash;
 pub mod tiff_writer;
 

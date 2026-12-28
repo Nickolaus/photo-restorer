@@ -49,7 +49,7 @@ impl AtomicFile {
 /// A new file next to `target` that no other writer uses and that never replaces an existing one.
 /// The name is short, because `target` may already have the longest name allowed. It ends in
 /// `.tmp`, which the inbox ignores.
-fn create_tmp(target: &Path) -> Result<(PathBuf, File)> {
+pub(crate) fn create_tmp(target: &Path) -> Result<(PathBuf, File)> {
     static N: AtomicU64 = AtomicU64::new(0);
     loop {
         let name = format!(
