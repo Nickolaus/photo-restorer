@@ -4,6 +4,7 @@
 
 pub mod lama;
 pub mod runtime;
+pub mod scunet;
 pub mod session;
 mod tensor;
 
