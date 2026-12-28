@@ -15,6 +15,12 @@ pub fn fnmatch(name: &str, pattern: &str) -> bool {
     matches(&n, &p)
 }
 
+/// Does `name` contain `part`, compared like [`fnmatch`] but without wildcards?
+pub fn contains(name: &str, part: &str) -> bool {
+    let (n, p) = (norm(name), norm(part));
+    p.is_empty() || n.windows(p.len()).any(|w| w == p)
+}
+
 fn matches(n: &[char], p: &[char]) -> bool {
     // iterative wildcard matching with backtracking to the last '*'
     let (mut i, mut j) = (0usize, 0usize);
@@ -112,5 +118,12 @@ mod tests {
         assert!(!fnmatch("ab.jpg", "?.jpg"));
         assert!(fnmatch("Ä/b.jpg", "ä/*"));
         assert!(fnmatch("ΟΣ/b.jpg", "ος/*") && fnmatch("ΟΣΑ/b.jpg", "ΟΣ*"));
+    }
+
+    #[test]
+    fn parts() {
+        assert!(contains("Box 7/ΟΣΑ.jpg", "x 7\\ος"));
+        assert!(contains("a", "") && !contains("a", "ab"));
+        assert!(!contains("ab", "*"));
     }
 }

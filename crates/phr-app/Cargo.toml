@@ -1,0 +1,19 @@
+[package]
+name = "phr-app"
+description = "Use cases of photo-restorer: image selection, models, export, review sheets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+phr-core.workspace = true
+phr-io.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
