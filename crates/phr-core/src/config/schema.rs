@@ -338,7 +338,7 @@ pub struct DenoiseParams {
     pub strength_chroma: f64,
     /// scale both strengths by the measured grain (clean images: skipped)
     pub adaptive: bool,
-    /// measured grain sigma (0..1) below which nothing is removed
+    /// measured grain (about 3.65 times its sigma, 0..1) below which nothing is removed
     pub noise_floor: f64,
     /// ... from which the strengths apply fully (linear in between)
     pub noise_full: f64,
