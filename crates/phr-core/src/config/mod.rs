@@ -299,6 +299,7 @@ const PERCENTILES: &[&str] = &[
 /// Step numbers that must be above 0 (divisors, gains, the gamma exponent).
 const POSITIVE: &[&str] = &[
     "dust.reference_long_edge",
+    "faces.detect_max_edge",
     "color.max_gain",
     "color.gamma",
     "color.exposure_target",
@@ -504,6 +505,7 @@ steps = { denoise = { noise_full = 0.01 } }
             "[steps.color]\nsaturation = 1e38",
             "[steps.color]\nshadow_grain_limit = 1e-50",
             "[steps.color]\nmax_exposure_ev = 128",
+            "[steps.faces]\ndetect_max_edge = 0",
             "[steps.color]\nmax_shadow_lift_ev = 128",
             "[steps.color]\nmax_gamma_shift = 1.0",
             "[steps.color]\nmax_exposure_shift = 1.0",
