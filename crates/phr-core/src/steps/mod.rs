@@ -2,3 +2,4 @@
 
 pub mod border;
 pub mod dust;
+pub mod inpaint;
