@@ -105,14 +105,16 @@ pub fn real_path(p: &Path) -> PathBuf {
     out
 }
 
-/// Is `p` equal to or inside `dir`, also through links? (case-insensitive on Windows)
+/// Is `p` equal to or inside `dir`, also through links? Upper and lower case count as equal on every
+/// system: macOS and mounted drives can ignore them too, and a folder that does not exist yet cannot
+/// be asked. This only guards folders, so a needless "yes" is safe.
 pub fn path_within(p: &Path, dir: &Path) -> bool {
     let key = |x: &Path| -> Vec<String> {
         real_path(x)
             .components()
             .map(|c| {
                 let s = c.as_os_str().to_string_lossy().replace('\\', "/");
-                if cfg!(windows) { s.to_lowercase() } else { s }
+                s.to_lowercase()
             })
             .filter(|s| s != "/")
             .collect()
@@ -135,6 +137,7 @@ mod tests {
         assert_eq!(normalize(Path::new("../../a")), PathBuf::from("../../a"));
         assert!(path_within(Path::new("/a/in/out"), Path::new("/a/in")));
         assert!(path_within(Path::new("/a/in"), Path::new("/a/in")));
+        assert!(path_within(Path::new("/a/New/x"), Path::new("/A/new")));
         assert!(!path_within(Path::new("/a/input2"), Path::new("/a/in")));
         assert!(!path_within(Path::new("/a"), Path::new("/a/in")));
     }
