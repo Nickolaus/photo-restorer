@@ -1,12 +1,16 @@
 //! `fnmatch`-style matching (`*`, `?`, `[seq]`, `[!seq]`), case-insensitive, `/` and `\`
 //! equivalent. Used for overrides and `--only`.
 
-fn norm(s: &str) -> Vec<char> {
+/// Lower case for comparing names.
+pub fn fold(s: &str) -> String {
     s.chars()
-        .map(|c| if c == '\\' { '/' } else { c })
         .flat_map(char::to_lowercase)
         .map(|c| if c == 'ς' { 'σ' } else { c }) // both are the lower case of 'Σ'
         .collect()
+}
+
+fn norm(s: &str) -> Vec<char> {
+    fold(&s.replace('\\', "/")).chars().collect()
 }
 
 /// Does `name` match the glob `pattern` (whole string)?

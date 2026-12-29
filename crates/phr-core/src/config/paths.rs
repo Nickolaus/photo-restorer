@@ -114,7 +114,7 @@ pub fn path_within(p: &Path, dir: &Path) -> bool {
             .components()
             .map(|c| {
                 let s = c.as_os_str().to_string_lossy().replace('\\', "/");
-                s.to_lowercase()
+                crate::glob::fold(&s)
             })
             .filter(|s| s != "/")
             .collect()
@@ -138,6 +138,7 @@ mod tests {
         assert!(path_within(Path::new("/a/in/out"), Path::new("/a/in")));
         assert!(path_within(Path::new("/a/in"), Path::new("/a/in")));
         assert!(path_within(Path::new("/a/New/x"), Path::new("/A/new")));
+        assert!(path_within(Path::new("/a/ΟΔΟΣ"), Path::new("/a/οδος")));
         assert!(!path_within(Path::new("/a/input2"), Path::new("/a/in")));
         assert!(!path_within(Path::new("/a"), Path::new("/a/in")));
     }
