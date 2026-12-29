@@ -2,6 +2,7 @@
 //! the written results and the review sheets.
 #![forbid(unsafe_code)]
 
+pub mod engine;
 pub mod export;
 pub mod items;
 pub mod models;

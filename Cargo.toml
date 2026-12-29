@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 phr-core = { path = "crates/phr-core" }
 phr-imaging = { path = "crates/phr-imaging" }
+phr-infer = { path = "crates/phr-infer" }
 phr-io = { path = "crates/phr-io" }
 
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
@@ -27,6 +28,7 @@ sha1 = "0.10"
 sha2 = "0.10"
 thiserror = "2"
 toml = "0.9"
+tracing = "0.1"
 unicode-normalization = "0.1"
 ureq = { version = "3", features = ["platform-verifier"] }
 
