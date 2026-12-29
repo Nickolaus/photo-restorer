@@ -230,6 +230,9 @@ pub struct CycleResult {
     pub processed: usize,
     /// paths relative to 01_inbox
     pub failed: Vec<String>,
+    /// what has a result, but could not be moved to 05_originals (paths relative to 02_processing)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_archived: Vec<String>,
     /// ids
     pub with_warnings: Vec<String>,
     pub overview_sheets: Vec<String>,
@@ -401,6 +404,7 @@ impl Intake<'_> {
         let mut result = CycleResult {
             processed: 0,
             failed: Vec::new(),
+            not_archived: Vec::new(),
             with_warnings: summary.with_warnings,
             overview_sheets: summary.overview_sheets,
             seconds: summary.seconds,
@@ -411,13 +415,17 @@ impl Intake<'_> {
         for it in &items {
             let id = it.id.as_str();
             let archived = if let Some(error) = summary.errors.get(id) {
+                result.failed.push(it.rel.clone());
                 Self::archive_failed(lay, it, error).map(|to| {
-                    result.failed.push(it.rel.clone());
                     let error = error.lines().next();
                     json!({"event": "failed", "file": it.rel, "moved_to": to, "error": error})
                 })
             } else if summary.finished.contains(id) {
-                archive_done(lay, it, &mut result.notes).map(|to| {
+                let archived = archive_done(lay, it, &mut result.notes);
+                if archived.is_err() {
+                    result.not_archived.push(it.rel.clone());
+                }
+                archived.map(|to| {
                     result.processed += 1;
                     let warnings = result.with_warnings.iter().any(|w| w == id);
                     json!({"event": "done", "file": it.rel, "id": id, "moved_to": to, "warnings": warnings})
@@ -1002,6 +1010,17 @@ mod tests {
         std::fs::remove_dir_all(&lay.state).unwrap();
         link_dir(&lay.originals, &lay.state);
         assert!(inbox_config(&cfg).is_err());
+    }
+
+    #[test]
+    fn a_failure_counts_even_if_the_file_cannot_be_moved() {
+        let t = tempfile::tempdir().unwrap();
+        let (cfg, lay) = config(t.path());
+        phr_io::write_atomic(&lay.inbox.join("box/a.jpg"), b"no picture").unwrap();
+        std::fs::write(lay.failed.join("box"), b"in the way").unwrap();
+        let r = once(&cfg);
+        assert_eq!((r.failed.len(), r.notes.is_empty()), (1, false));
+        assert!(lay.processing.join("box/a.jpg").exists());
     }
 
     #[test]
