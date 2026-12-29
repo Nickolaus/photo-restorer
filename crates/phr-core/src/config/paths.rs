@@ -89,8 +89,14 @@ pub fn resolve(p: &Path, base: &Path) -> PathBuf {
     normalize(&if e.is_absolute() { e } else { base.join(e) })
 }
 
-/// `p` with links, junctions and mapped drives resolved, as far as it exists.
+/// `p` with links, junctions and mapped drives resolved, as far as it exists. A link counts even if
+/// there is nothing where it leads.
 pub fn real_path(p: &Path) -> PathBuf {
+    follow(p, &mut 40)
+}
+
+/// `links`: how many more without a target are followed, as they could lead to each other.
+fn follow(p: &Path, links: &mut usize) -> PathBuf {
     // Windows resolves `..` before links, and so does `absolute` there. Elsewhere `..` stays and
     // is the parent of the link's target: go through the path part by part, as the system does.
     let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
@@ -99,7 +105,14 @@ pub fn real_path(p: &Path) -> PathBuf {
         out = normalize(&out.join(c));
         // a drive without a root (`C:`) would be its current folder
         if !matches!(c, Component::Prefix(_)) {
-            out = std::fs::canonicalize(&out).unwrap_or(out);
+            out = match (std::fs::canonicalize(&out), std::fs::read_link(&out)) {
+                (Ok(real), _) => real,
+                (Err(_), Ok(target)) if *links > 0 => {
+                    *links -= 1;
+                    follow(&out.parent().unwrap_or(&out).join(target), links)
+                }
+                _ => out,
+            };
         }
     }
     out
@@ -155,6 +168,23 @@ mod tests {
         assert!(!path_within(&out.join("new/../a.jpg"), &input));
         // the writer creates `new`, and then the link is followed
         assert!(path_within(&out.join("new/../link/a.jpg"), &input));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_counts_although_its_target_does_not_exist() {
+        use std::os::unix::fs::symlink;
+        let t = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(t.path()).unwrap();
+        symlink("in/new", root.join("a")).unwrap();
+        symlink(root.join("a"), root.join("b")).unwrap();
+        assert_eq!(real_path(&root.join("b/x")), root.join("in/new/x"));
+        assert_eq!(real_path(&root.join("b/../x")), root.join("in/x"));
+        assert!(path_within(&root.join("b"), &root.join("in")));
+        symlink("c", root.join("c")).unwrap();
+        assert_eq!(real_path(&root.join("c")), root.join("c"), "a loop");
+        symlink("d/d", root.join("d")).unwrap();
+        real_path(&root.join("d")); // must end
     }
 
     #[test]
