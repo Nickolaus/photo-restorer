@@ -90,6 +90,17 @@ description = "Measure dust detection (try settings: --grid texture_ratio=5,7)"
 depends = ["dust-testdata"]
 run = "cargo run -q --release -p phr-app --example eval_dust -- testdata/dust"
 
+[tasks.smear-testdata]
+description = "Create slides with smeared scan borders (the first run downloads 1 GB, about 10 minutes)"
+run = [
+  "uv run --script mise-tasks/make_smear_slides.py testdata/smear",
+  "uv run --script mise-tasks/make_smear_slides.py testdata/smear-control --control",
+]
+
+[tasks.eval-border]
+description = "Measure border trimming (needs smear-testdata)"
+run = "cargo run -q --release -p phr-app --example eval_border -- testdata/smear testdata/smear-control"
+
 [tasks.test]
 description = "Run the test suite"
 run = "cargo test -q --release --workspace"

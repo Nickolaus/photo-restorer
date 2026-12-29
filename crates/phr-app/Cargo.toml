@@ -32,5 +32,9 @@ toml.workspace = true
 name = "eval_dust"
 test = true
 
+[[example]]
+name = "eval_border"
+test = true
+
 [lints]
 workspace = true
