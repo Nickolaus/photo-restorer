@@ -23,6 +23,10 @@ UV_PYTHON_PREFERENCE = "only-system"
 UV_PYTHON_DOWNLOADS = "never"
 PYTHONUTF8 = "1"
 
+[tasks.models-export]
+description = "Convert the downloaded SCUNet and YuNet weights to ONNX and compare the results"
+run = "uv run --script mise-tasks/export_onnx.py"
+
 [tasks.test]
 description = "Run the test suite"
 run = "cargo test -q --release --workspace"

@@ -414,6 +414,15 @@ mod tests {
     const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
     #[test]
+    fn the_export_script_uses_the_same_sources() {
+        let script = include_str!("../../../mise-tasks/export_onnx.py");
+        for s in Source::ALL.map(Source::spec) {
+            let line = format!("\"{}\": (\"{}\", \"{}\"),", s.name, s.file, s.sha256);
+            assert!(script.contains(&line), "{line}");
+        }
+    }
+
+    #[test]
     fn exported_models_are_checked_against_the_lock_file() {
         let t = tempfile::tempdir().unwrap();
         let md = t.path();
