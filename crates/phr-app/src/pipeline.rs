@@ -40,7 +40,7 @@ use phr_imaging::buffer::{Mask, Rgb32};
 use phr_io::ImageInfo;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -135,6 +135,9 @@ pub struct Summary {
     pub images: usize,
     /// images whose result is complete after this run
     pub ok: usize,
+    /// their ids
+    #[serde(skip)]
+    pub finished: BTreeSet<String>,
     pub errors: BTreeMap<String, String>,
     pub with_warnings: Vec<String>,
     pub cached: Cached,
@@ -202,7 +205,7 @@ impl Job {
 }
 
 /// Forget the result of a stage, before it is made again.
-fn forget(meta: &Path) -> Result<(), String> {
+pub(crate) fn forget(meta: &Path) -> Result<(), String> {
     match std::fs::remove_file(meta) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             Err(format!("{}: {e}", meta.display()))
@@ -558,6 +561,10 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
     let mut summary = Summary {
         images: items.len(),
         ok: run.done.into_inner(),
+        finished: started
+            .into_iter()
+            .filter_map(|(id, unfinished)| (!unfinished).then_some(id))
+            .collect(),
         errors,
         with_warnings,
         cached: run.cached.into_inner().expect("poisoned"),
