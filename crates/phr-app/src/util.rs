@@ -1,7 +1,32 @@
-//! Protection of the originals.
+//! JSON files, file stamps and the protection of the originals.
 
 use phr_core::config::path_within;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+/// `None` if the file is missing or does not fit: all JSON files read here can be rebuilt.
+pub fn read_json<T: DeserializeOwned>(p: &Path) -> Option<T> {
+    let text = std::fs::read_to_string(p).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Pretty JSON, written atomically.
+pub fn write_json<T: Serialize + ?Sized>(p: &Path, v: &T) -> phr_io::Result<()> {
+    let text = serde_json::to_string_pretty(v).map_err(|e| phr_io::IoError::encode(p, e))?;
+    phr_io::write_atomic(p, text.as_bytes())
+}
+
+/// Size and modification time (ns) of a file: if both are unchanged, so is the content.
+pub fn file_stamp(p: &Path) -> std::io::Result<(u64, i128)> {
+    let md = std::fs::metadata(p)?;
+    let mtime_ns = match md.modified()?.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_nanos() as i128,
+        Err(e) => -(e.duration().as_nanos() as i128),
+    };
+    Ok((md.len(), mtime_ns))
+}
 
 /// Error if `target` is `input` (a folder or one original) or lies in it, also through links. Call it before writing to a folder
 /// the user can choose: the check of the configuration does not see links further down.
@@ -16,6 +41,18 @@ pub fn outside_input(target: &Path, input: Option<&Path>) -> phr_io::Result<()> 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn times_before_1970_differ() {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        let stamp = |seconds| {
+            let time = UNIX_EPOCH - Duration::from_secs(seconds);
+            f.as_file().set_modified(time).unwrap();
+            file_stamp(f.path()).unwrap()
+        };
+        assert_ne!(stamp(1), stamp(2));
+    }
 
     /// A folder link that needs no special rights: a junction on Windows, else a symlink.
     pub fn link_dir(target: &Path, link: &Path) {

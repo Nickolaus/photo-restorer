@@ -28,6 +28,7 @@ sha2 = "0.10"
 thiserror = "2"
 toml = "0.9"
 unicode-normalization = "0.1"
+ureq = { version = "3", features = ["platform-verifier"] }
 
 # dev
 proptest = "1"
