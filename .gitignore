@@ -4,6 +4,8 @@ dist/
 
 # GPU runtime and model files: downloaded or built locally, never committed
 runtime/
+.runtime.download/
+.runtime.lock
 models/*
 
 # personal config, run artefacts and private slides
