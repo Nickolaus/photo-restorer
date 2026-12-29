@@ -56,6 +56,11 @@ fn search(configured: Option<&Path>) -> std::result::Result<PathBuf, Vec<PathBuf
     }
 }
 
+/// `runtime/` next to the application, or in the repository it was built in.
+pub fn default_runtime_dir() -> Option<PathBuf> {
+    candidates(None, std::env::current_exe().ok().as_deref()).pop()
+}
+
 /// Find the folder holding the ONNX Runtime library.
 pub fn find_runtime_dir(configured: Option<&Path>) -> Option<PathBuf> {
     search(configured).ok()

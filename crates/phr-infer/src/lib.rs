@@ -10,7 +10,9 @@ pub mod session;
 mod tensor;
 pub mod yunet;
 
-pub use runtime::{RuntimeInfo, find_runtime_dir, init_runtime, runtime_library_name};
+pub use runtime::{
+    RuntimeInfo, default_runtime_dir, find_runtime_dir, init_runtime, runtime_library_name,
+};
 pub use session::{Provider, SessionFactory, SessionSpec};
 
 #[derive(Debug, thiserror::Error)]
