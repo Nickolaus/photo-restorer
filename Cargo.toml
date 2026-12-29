@@ -10,12 +10,15 @@ license-file = "LICENSE"
 publish = false
 
 [workspace.dependencies]
+phr-app = { path = "crates/phr-app" }
 phr-core = { path = "crates/phr-core" }
 phr-imaging = { path = "crates/phr-imaging" }
 phr-infer = { path = "crates/phr-infer" }
 phr-io = { path = "crates/phr-io" }
 
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 crossbeam-channel = "0.5"
+ctrlc = "3"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 font8x8 = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
@@ -30,6 +33,7 @@ sha2 = "0.10"
 thiserror = "2"
 toml = "0.9"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-normalization = "0.1"
 ureq = { version = "3", features = ["platform-verifier"] }
 

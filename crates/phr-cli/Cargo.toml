@@ -1,0 +1,30 @@
+[package]
+name = "phr-cli"
+description = "phr: restore digitized slides (command-line interface)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "phr"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+ctrlc.workspace = true
+phr-app.workspace = true
+phr-core.workspace = true
+phr-infer.workspace = true
+phr-io.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+phr-imaging.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

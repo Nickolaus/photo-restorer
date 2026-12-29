@@ -158,6 +158,8 @@ pub enum ModelError {
         path: String,
         hint: String,
     },
+    #[error("unknown model '{0}' (known: lama, yunet, scunet, codeformer)")]
+    Unknown(String),
     #[error("{0}")]
     Other(String),
 }
@@ -380,11 +382,7 @@ pub fn download(
     // all names are checked before the first download starts
     let mut wanted = Vec::new();
     for n in names {
-        let file = pinned(n).ok_or_else(|| {
-            ModelError::Other(format!(
-                "unknown model '{n}' (known: lama, yunet, scunet, codeformer)"
-            ))
-        })?;
+        let file = pinned(n).ok_or_else(|| ModelError::Unknown(n.to_string()))?;
         wanted.push((n, file));
     }
     for (n, (source, file, url, sha256)) in wanted {

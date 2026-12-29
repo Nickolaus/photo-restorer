@@ -448,8 +448,9 @@ pub struct RunOptions<'a> {
     pub overview_dir: Option<PathBuf>,
 }
 
-/// Images that would overwrite each other's files, with the reason.
-fn conflicts(cfg: &Config, items: &[Item]) -> BTreeMap<String, String> {
+/// Images that would overwrite each other's files, with the reason. [`run`] only sees the images it
+/// is given: before running a selection, check all of them.
+pub fn conflicts(cfg: &Config, items: &[Item]) -> BTreeMap<String, String> {
     let mut found = BTreeMap::new();
     for group in output_collisions(cfg, items) {
         for rel in &group {
