@@ -195,14 +195,6 @@ impl Config {
                 )));
             }
         }
-        if let Some(b) = &self.originals_backup
-            && path_within(b, &self.output_dir)
-            && path_within(&self.output_dir, b)
-        {
-            return Err(ConfigError::new(
-                "originals_backup and output_dir must differ: a restored JPEG has the name of its original",
-            ));
-        }
         // `phr clean --all` deletes work_dir as a whole: it must hold nothing but the cache
         for (key, p) in others {
             if let Some(p) = p
@@ -213,6 +205,25 @@ impl Config {
                     self.work_dir.display(),
                     p.display()
                 )));
+            }
+        }
+        // results and backups have the names of the originals, which can also be those of cached
+        // pictures and review sheets: one could replace the other
+        let separate = [
+            ("output_dir", Some(&self.output_dir)),
+            ("review_dir", Some(&self.review_dir)),
+            ("originals_backup", self.originals_backup.as_ref()),
+            ("work_dir", Some(&self.work_dir)),
+        ];
+        for (i, (key_a, a)) in separate.into_iter().enumerate() {
+            for (key_b, b) in &separate[i + 1..] {
+                if let (Some(a), Some(b)) = (a, b)
+                    && (path_within(a, b) || path_within(b, a))
+                {
+                    return Err(ConfigError::new(format!(
+                        "{key_a} and {key_b} must not contain each other: their files could have the same name"
+                    )));
+                }
             }
         }
         Ok(())
@@ -540,6 +551,11 @@ steps = { denoise = { noise_full = 0.01 } }
             "output_dir = \"o\"\noriginals_backup = \"o\"",
             "output_dir = \".\"",
             "review_dir = \".\"",
+            "output_dir = \"review/images\"",
+            "output_dir = \"b/restored\"\noriginals_backup = \"b\"",
+            "originals_backup = \"output/originals\"",
+            "originals_backup = \"b\"\nwork_dir = \"b/cache\"",
+            "output_dir = \"o\"\nwork_dir = \"o/work\"",
             "originals_backup = \".\"",
             "[[overrides]]\nmatch = \"a/*\"\nsteps = { denoise = { tile_px = 10 } }",
             "[[overrides]]\nmatch = \"a/*\"\nsteps = { inpaint = { batch_size = 0 } }",
