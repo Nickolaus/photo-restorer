@@ -3,6 +3,7 @@
 use phr_core::config::path_within;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::fs::{File, TryLockError};
 use std::path::Path;
 use std::time::{Instant, UNIX_EPOCH};
 
@@ -36,6 +37,22 @@ pub fn file_stamp(p: &Path) -> std::io::Result<(u64, i128)> {
         Err(e) => -(e.duration().as_nanos() as i128),
     };
     Ok((md.len(), mtime_ns))
+}
+
+/// Lock a file, which is created if needed, or fail with the message `busy`. The lock ends when the
+/// file is dropped or with the process, however that ends.
+pub fn lock(path: &Path, busy: &str) -> Result<File, String> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(format!("{busy} ({})", path.display())),
+        Err(TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 /// Error if `target` is `input` (a folder or one original) or lies in it, also through links. Call it before writing to a folder

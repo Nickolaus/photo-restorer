@@ -26,7 +26,7 @@ use crate::engine::Engine;
 use crate::export::output_base;
 use crate::items::{Item, discover_in};
 use crate::pipeline::{RunOptions, forget, run};
-use crate::util::{file_stamp, read_json, write_json};
+use crate::util::{file_stamp, lock, read_json, write_json};
 use phr_core::config::{Config, path_within};
 use phr_core::glob::fold;
 use phr_io::sha256_file;
@@ -209,25 +209,6 @@ fn remove_empty_folders(dir: &Path, min: Duration) {
     }
 }
 
-/// Only one service may work on an inbox. The lock ends with the process, however that ends.
-fn lock(lay: &Layout) -> Result<std::fs::File, String> {
-    let path = lay.state.join("intake.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|e| at(&path, e))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
-            "another phr is already working on this inbox ({})",
-            path.display()
-        )),
-        Err(std::fs::TryLockError::Error(e)) => Err(at(&path, e)),
-    }
-}
-
 #[derive(Debug, Serialize)]
 pub struct CycleResult {
     pub processed: usize,
@@ -305,7 +286,10 @@ impl Intake<'_> {
         Ok(Open {
             cfg: inbox_config(self.cfg)?,
             skipped: BTreeSet::new(),
-            _lock: lock(&lay)?,
+            _lock: lock(
+                &lay.state.join("intake.lock"),
+                "another phr is already working on this inbox",
+            )?,
             lay,
         })
     }
