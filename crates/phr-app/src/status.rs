@@ -161,18 +161,43 @@ pub fn format_row(r: &StatusRow) -> String {
     )
 }
 
-/// What `phr clean` would delete: GPU checkpoints only, or the whole work_dir.
-pub fn clean_targets(work_dir: &Path, all: bool) -> Result<Vec<PathBuf>> {
-    if all {
-        let exists = work_dir
-            .try_exists()
-            .map_err(|e| IoError::io(work_dir, e))?;
-        return Ok(exists.then(|| work_dir.to_path_buf()).into_iter().collect());
+/// Is the folder in work_dir that of an image: with nothing but files of the pipeline? An
+/// interrupted run can leave it empty, or temporary files in it.
+fn is_cache(dir: &Path) -> Result<bool> {
+    let files = entries(dir)?;
+    let known = |e: &DirEntry| {
+        let name = e.file_name();
+        ["source.json", "dust.json", "dust_mask.png", "gpu.json"]
+            .iter()
+            .chain(&["checkpoint.tif", "finish.json"])
+            .chain(&["preview_before.jpg", "preview_after.jpg"])
+            .any(|n| name == *n)
+            || name
+                .to_str()
+                .is_some_and(|n| n.starts_with("phr-") && n.ends_with(".tmp"))
+    };
+    for e in &files {
+        let kind = e.file_type().map_err(|x| IoError::io(&e.path(), x))?;
+        if !kind.is_file() || !known(e) {
+            return Ok(false);
+        }
     }
+    Ok(true)
+}
+
+/// What `phr clean` would delete: GPU checkpoints only, or the folders of all images. Anything else
+/// in work_dir is not from the pipeline and stays.
+pub fn clean_targets(work_dir: &Path, all: bool) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     for e in entries(work_dir)? {
         // never delete behind a link
         if !e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        if all {
+            if is_cache(&e.path())? {
+                found.push(e.path());
+            }
             continue;
         }
         let checkpoint = e.path().join("checkpoint.tif");
@@ -249,9 +274,20 @@ mod tests {
         }
         phr_io::write_atomic(&other.join("checkpoint.tif"), &[0; 1000]).unwrap();
         link_dir(&other, &work.join("link"));
-        link_dir(&work, &work.join("b").join("loop"));
+        std::fs::create_dir(work.join("c")).unwrap();
+        for f in [
+            "photos/a.jpg",
+            "mixed/gpu.json",
+            "mixed/a.jpg",
+            "a/phr-1-2.tmp",
+        ] {
+            phr_io::write_atomic(&work.join(f), b"12345").unwrap();
+        }
+        phr_io::write_atomic(&work.join("notes.txt"), b"12345").unwrap();
         assert_eq!(targets(false), [work.join("a/checkpoint.tif")]);
-        assert_eq!(targets(true), vec![work.clone()]);
+        assert_eq!(targets(true), ["a", "b", "c"].map(|d| work.join(d)));
+        link_dir(&work, &work.join("b").join("loop"));
+        assert_eq!(targets(true), ["a", "c"].map(|d| work.join(d)));
         assert!((15..1000).contains(&size_of(&work).unwrap()));
         assert!(clean_targets(&work.join("a/gpu.json"), false).is_err());
         assert!(size_of(&work.join("missing")).is_err());
