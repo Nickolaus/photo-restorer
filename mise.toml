@@ -1,4 +1,5 @@
 # Tools and tasks (https://mise.jdx.dev): `mise trust && mise install`, then `mise tasks`.
+# `mise run setup` prepares everything phr needs.
 
 [tools]
 rust = { version = "1.100", components = "clippy,rustfmt", profile = "minimal" }
@@ -23,9 +24,60 @@ UV_PYTHON_PREFERENCE = "only-system"
 UV_PYTHON_DOWNLOADS = "never"
 PYTHONUTF8 = "1"
 
+# ---------------------------------------------------------------- tasks
+# They run with `cmd /c` on Windows and `sh` on Linux: single commands that work in both.
+# More arguments are passed on, e.g. `mise run restore --only "Box 07/*"`.
+# `cargo run` builds phr if its sources have changed. Without mise: `target/release/phr <command>`.
+
+[tasks.setup]
+description = "Build phr, download the GPU runtime and the models, check everything (needs about 8 GB)"
+run = [
+  { task = "build" },
+  "cargo run -q --release -p phr-cli -- runtime download",
+  "cargo run -q --release -p phr-cli -- models download",
+  { task = "models-export" },
+  { task = "doctor" },
+]
+
+[tasks.build]
+description = "Build target/release/phr"
+run = "cargo build --release -p phr-cli"
+
+[tasks.doctor]
+description = "Check the config, GPU runtime, ExifTool and models"
+run = "cargo run -q --release -p phr-cli -- doctor"
+
+[tasks.warmup]
+description = "Open the models once, so TensorRT builds its engines (minutes, only the first time)"
+run = "cargo run -q --release -p phr-cli -- models warmup"
+
 [tasks.models-export]
 description = "Convert the downloaded SCUNet and YuNet weights to ONNX and compare the results"
 run = "uv run --script mise-tasks/export_onnx.py"
+
+[tasks.sample]
+description = "Process a sample of N images from input_dir: mise run sample 20"
+run = "cargo run -q --release -p phr-cli -- run --sample"
+
+[tasks.restore]
+description = "Process all images in input_dir; finished work is cached"
+run = "cargo run -q --release -p phr-cli -- run"
+
+[tasks.watch]
+description = "Process the files dropped into the inbox, until Ctrl+C"
+run = "cargo run -q --release -p phr-cli -- watch"
+
+[tasks.intake]
+description = "Process what is ready in the inbox, then exit"
+run = "cargo run -q --release -p phr-cli -- watch --once"
+
+[tasks.status]
+description = "Show the images with errors or warnings"
+run = "cargo run -q --release -p phr-cli -- status --problems"
+
+[tasks.review]
+description = "Build the overview sheets again"
+run = "cargo run -q --release -p phr-cli -- review"
 
 [tasks.test]
 description = "Run the test suite"

@@ -3,7 +3,15 @@
 Restoration pipeline for digitized slides and photos, written in Rust: removes dust and scratches,
 trims scan borders, reduces grain and corrects faded colors.
 
-The code is being added in small reviewed pull requests. There is nothing to install yet.
+The code is being added in small reviewed pull requests. The application works; the guide follows.
+To try it (Windows or Linux, NVIDIA graphics card recommended) with [mise](https://mise.jdx.dev):
+
+```text
+mise trust && mise install
+mise run setup                                 # builds phr, downloads the rest; needs 8 GB
+target/release/phr init --input <your slides>  # writes config.toml; the slides are only ever read
+mise run sample 20                             # restores 20 of them: see output/ and review/
+```
 
 ## License
 
