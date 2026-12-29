@@ -79,6 +79,17 @@ run = "cargo run -q --release -p phr-cli -- status --problems"
 description = "Build the overview sheets again"
 run = "cargo run -q --release -p phr-cli -- review"
 
+# --- measure detection on generated slides, kept in testdata/ (not committed)
+
+[tasks.dust-testdata]
+description = "Create slides with dust, hairs and scratches, and exact masks of them"
+run = "uv run --script mise-tasks/make_dust_slides.py testdata/dust"
+
+[tasks.eval-dust]
+description = "Measure dust detection (try settings: --grid texture_ratio=5,7)"
+depends = ["dust-testdata"]
+run = "cargo run -q --release -p phr-app --example eval_dust -- testdata/dust"
+
 [tasks.test]
 description = "Run the test suite"
 run = "cargo test -q --release --workspace"

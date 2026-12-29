@@ -25,6 +25,12 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 
 [dev-dependencies]
 tempfile.workspace = true
+toml.workspace = true
+
+# examples are only built by default: these have tests
+[[example]]
+name = "eval_dust"
+test = true
 
 [lints]
 workspace = true
