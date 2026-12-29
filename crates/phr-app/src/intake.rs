@@ -65,28 +65,23 @@ impl Layout {
         }
     }
 
-    /// Create the folders. A link may lead to another place, but not into another of them.
+    fn folders(&self) -> [&PathBuf; 7] {
+        [
+            &self.inbox,
+            &self.processing,
+            &self.outbox,
+            &self.review,
+            &self.originals,
+            &self.failed,
+            &self.state,
+        ]
+    }
+
+    /// Create the folders. Check them with [`inbox_config`] first.
     pub fn create(root: &Path) -> Result<Self, String> {
         let l = Self::new(root);
-        let all = [
-            &l.inbox,
-            &l.processing,
-            &l.outbox,
-            &l.review,
-            &l.originals,
-            &l.failed,
-            &l.state,
-        ];
-        for d in all {
+        for d in l.folders() {
             std::fs::create_dir_all(d).map_err(|e| at(d, e))?;
-        }
-        for (i, a) in all.into_iter().enumerate() {
-            for b in &all[i + 1..] {
-                if path_within(a, b) || path_within(b, a) {
-                    let (a, b) = (a.display(), b.display());
-                    return Err(format!("{a} and {b} must be separate folders"));
-                }
-            }
         }
         Ok(l)
     }
@@ -105,6 +100,27 @@ fn root(cfg: &Config) -> Result<&Path, String> {
 pub fn inbox_config(cfg: &Config) -> Result<Config, String> {
     let l = Layout::new(root(cfg)?);
     let (work, manifest) = (l.state.join("work"), l.state.join("manifest"));
+    // Links may lead to another place, but not to where originals are: they could be moved or, as a
+    // part of the cache, deleted. Nor may one folder be another or lie in it.
+    let mut all = l.folders().to_vec();
+    all.extend([&work, &manifest]);
+    let overlap = |a: &Path, b: &Path| path_within(a, b) || path_within(b, a);
+    for (i, a) in all.iter().enumerate() {
+        if let Some(input) = &cfg.input_dir
+            && overlap(a, input)
+        {
+            let (a, input) = (a.display(), input.display());
+            return Err(format!(
+                "{a} leads to input_dir ({input}): originals there are never moved"
+            ));
+        }
+        for b in &all[i + 1..] {
+            if *a != &l.state && overlap(a, b) {
+                let (a, b) = (a.display(), b.display());
+                return Err(format!("{a} and {b} must be separate folders"));
+            }
+        }
+    }
     cfg.with_folders(l.processing, l.outbox, l.review, work, manifest)
         .map_err(|e| e.to_string())
 }
@@ -282,9 +298,10 @@ impl Intake<'_> {
     }
 
     fn open(&self) -> Result<Open, String> {
+        let cfg = inbox_config(self.cfg)?;
         let lay = Layout::create(root(self.cfg)?)?;
         Ok(Open {
-            cfg: inbox_config(self.cfg)?,
+            cfg,
             skipped: BTreeSet::new(),
             _lock: lock(
                 &lay.state.join("intake.lock"),
@@ -326,6 +343,8 @@ impl Intake<'_> {
     }
 
     fn cycle(&self, open: &mut Open) -> Result<Option<CycleResult>, String> {
+        // a folder can have become a link since the last cycle
+        open.cfg = inbox_config(self.cfg)?;
         let (lay, ib) = (&open.lay, &self.cfg.raw.inbox);
         let mut skipped = BTreeSet::new();
         let waiting = self.discover(&lay.inbox, &mut skipped)?;
@@ -462,15 +481,19 @@ fn note_for(failed: &Path) -> Result<PathBuf, String> {
     note.ok_or_else(|| "no free name in 99_failed".into())
 }
 
-/// Error if one of the folders used for this image is a link below the layout folders.
+/// Error if one of the folders used for this image is a link below the layout folders, the cache or
+/// the manifests. Those themselves can be links, see [`inbox_config`].
 fn no_links(lay: &Layout, cfg: &Config, it: &Item) -> Result<(), String> {
     let mut used = vec![
         (&lay.processing, lay.processing.join(&it.rel)),
         (&lay.originals, lay.originals.join(&it.rel)),
         (&lay.failed, lay.failed.join(&it.rel)),
         (&lay.review, cfg.review_dir.join("images").join("sheet")),
-        (&lay.state, cfg.work_dir.join(it.id.as_str()).join("file")),
-        (&lay.state, cfg.manifest_dir.join("file")),
+        (
+            &cfg.work_dir,
+            cfg.work_dir.join(it.id.as_str()).join("file"),
+        ),
+        (&cfg.manifest_dir, cfg.manifest_dir.join("file")),
     ];
     if let Ok(steps) = cfg.steps_for(&it.rel) {
         used.push((&lay.outbox, output_base(cfg, it, &steps)));
@@ -671,10 +694,10 @@ mod tests {
     #[test]
     fn linked_folders_must_be_separate() {
         let t = tempfile::tempdir().unwrap();
-        let lay = Layout::create(t.path()).unwrap();
+        let (cfg, lay) = config(t.path());
         std::fs::remove_dir(&lay.originals).unwrap();
         crate::util::tests::link_dir(&lay.outbox, &lay.originals);
-        assert!(Layout::create(t.path()).is_err());
+        assert!(inbox_config(&cfg).is_err());
     }
 
     /// An inbox for pictures of any age that needs no models.
@@ -894,6 +917,91 @@ mod tests {
         assert_eq!(once(&cfg).failed.len(), 1);
         assert_eq!(std::fs::read(&first).unwrap(), b"an original");
         assert!(lay.failed.join("a.jpg.error_2.txt").exists());
+    }
+
+    #[test]
+    fn an_inbox_never_leads_to_the_batch_folder() {
+        for inside in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let (mut cfg, lay) = config(t.path());
+            let scans = t.path().join("scans");
+            let original = scans.join("box/a.jpg");
+            picture(&original, 0.3);
+            cfg.input_dir = Some(if inside {
+                scans.join("box")
+            } else {
+                scans.clone()
+            });
+            std::fs::remove_dir(&lay.inbox).unwrap();
+            crate::util::tests::link_dir(&scans, &lay.inbox);
+            assert!(inbox_config(&cfg).is_err());
+            let engine = Engine::new(&cfg);
+            let intake = Intake {
+                cfg: &cfg,
+                engine: &engine,
+                workers: 1,
+                cancel: Arc::default(),
+                log: &|_| {},
+                recheck: Duration::ZERO,
+            };
+            assert!(intake.once().is_err());
+            assert!(original.exists());
+        }
+    }
+
+    #[test]
+    fn a_link_made_while_the_service_runs_is_noticed() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut cfg, lay) = config(t.path());
+        let scans = t.path().join("scans");
+        let id = phr_core::ImageId::from_rel("a.jpg");
+        let original = scans.join(id.as_str()).join("source.json");
+        phr_io::write_atomic(&original, b"an original").unwrap();
+        cfg.input_dir = Some(scans.clone());
+        let engine = Engine::new(&cfg);
+        let intake = Intake {
+            cfg: &cfg,
+            engine: &engine,
+            workers: 1,
+            cancel: Arc::default(),
+            log: &|_| {},
+            recheck: Duration::ZERO,
+        };
+        let mut open = intake.open().unwrap();
+        crate::util::tests::link_dir(&scans, &lay.state.join("work"));
+        picture(&lay.inbox.join("a.jpg"), 0.3);
+        assert!(intake.cycle(&mut open).is_err());
+        assert!(original.exists() && lay.inbox.join("a.jpg").exists());
+    }
+
+    #[test]
+    fn the_cache_of_an_inbox_never_leads_to_originals() {
+        use crate::util::tests::link_dir;
+        let t = tempfile::tempdir().unwrap();
+        let (mut cfg, lay) = config(t.path());
+        let scans = t.path().join("scans");
+        std::fs::create_dir(&scans).unwrap();
+        cfg.input_dir = Some(scans.clone());
+        assert!(inbox_config(&cfg).is_ok());
+        let work = lay.state.join("work");
+        for target in [&scans, &lay.originals] {
+            link_dir(target, &work);
+            assert!(inbox_config(&cfg).is_err());
+            std::fs::remove_dir(&work)
+                .or_else(|_| std::fs::remove_file(&work))
+                .unwrap();
+        }
+        let elsewhere = t.path().join("fast drive");
+        std::fs::create_dir(&elsewhere).unwrap();
+        link_dir(&elsewhere, &work);
+        picture(&lay.inbox.join("a.jpg"), 0.3);
+        assert_eq!(once(&cfg).processed, 1);
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
+
+        cfg.input_dir = None;
+        std::fs::remove_dir_all(&lay.state).unwrap();
+        link_dir(&lay.originals, &lay.state);
+        assert!(inbox_config(&cfg).is_err());
     }
 
     #[test]
