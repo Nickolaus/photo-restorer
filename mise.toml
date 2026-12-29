@@ -101,6 +101,10 @@ run = [
 description = "Measure border trimming (needs smear-testdata)"
 run = "cargo run -q --release -p phr-app --example eval_border -- testdata/smear testdata/smear-control"
 
+[tasks.eval-real]
+description = "Process your own test slides and compare all values with the saved ones (setup: see eval_real.rs)"
+run = "cargo run -q --release -p phr-app --example eval_real --"
+
 [tasks.test]
 description = "Run the test suite"
 run = "cargo test -q --release --workspace"

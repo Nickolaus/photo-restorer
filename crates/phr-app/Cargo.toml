@@ -36,5 +36,9 @@ test = true
 name = "eval_border"
 test = true
 
+[[example]]
+name = "eval_real"
+test = true
+
 [lints]
 workspace = true
