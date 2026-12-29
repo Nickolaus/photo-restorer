@@ -25,6 +25,16 @@ pub fn read_image(path: &Path) -> Result<(Rgb32, ImageInfo)> {
     decode_bytes(&bytes).map_err(|m| IoError::decode(path, m))
 }
 
+/// Number of pixels according to the header, without decoding the picture.
+pub fn pixel_count(path: &Path) -> Result<u64> {
+    let (w, h) = ImageReader::open(path)
+        .and_then(ImageReader::with_guessed_format)
+        .map_err(|e| IoError::io(path, e))?
+        .into_dimensions()
+        .map_err(|e| IoError::decode(path, e))?;
+    Ok(w as u64 * h as u64)
+}
+
 pub fn decode_bytes(bytes: &[u8]) -> std::result::Result<(Rgb32, ImageInfo), String> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()

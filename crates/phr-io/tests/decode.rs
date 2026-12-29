@@ -45,6 +45,20 @@ fn assert_turned(bytes: &[u8]) {
 }
 
 #[test]
+fn pixels_are_counted_without_decoding() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("a.png");
+    let jpeg = jpeg_bytes(&img(), None, 95).unwrap();
+    // the name does not matter, and the end can be missing
+    std::fs::write(&p, &jpeg[..jpeg.len() - 9]).unwrap();
+    let pixels = img().len_px() as u64;
+    assert_eq!(phr_io::pixel_count(&p).unwrap(), pixels);
+    std::fs::write(&p, b"text").unwrap();
+    assert!(phr_io::pixel_count(&p).is_err());
+    assert!(phr_io::pixel_count(&t.path().join("missing")).is_err());
+}
+
+#[test]
 fn orientation_is_applied() {
     let mut exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0".to_vec();
     exif.extend_from_slice(&[0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]);

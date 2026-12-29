@@ -12,7 +12,7 @@ pub mod hash;
 pub mod tiff_writer;
 
 pub use atomic::{AtomicFile, write_atomic};
-pub use decode::{ImageInfo, read_image, read_mask};
+pub use decode::{ImageInfo, pixel_count, read_image, read_mask};
 pub use encode::{
     read_checkpoint, write_checkpoint, write_jpeg, write_mask, write_preview, write_tiff16,
 };
