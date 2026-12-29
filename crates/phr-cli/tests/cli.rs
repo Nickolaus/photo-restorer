@@ -281,6 +281,8 @@ fn doctor_names_what_is_missing() {
     assert!(out.contains("PROBLEM model 'yunet' missing"), "{out}");
     assert!(out.contains("not needed by this config"), "{out}");
     assert!(ok(d, &["models", "list"]).contains("missing"));
+    let dir = ok(d, &["models", "dir"]);
+    assert_eq!(Path::new(dir.trim_end()), d.join("m"));
     assert_eq!(phr(d, &["models", "warmup"]).0, 1);
 }
 

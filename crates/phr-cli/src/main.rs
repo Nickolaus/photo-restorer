@@ -137,6 +137,8 @@ enum ModelsCmd {
     },
     /// Show the models, whether they are there and where they come from
     List,
+    /// Show the models folder of the config
+    Dir,
     /// Open the models once: TensorRT builds its engines (minutes, only the first time)
     Warmup,
 }
@@ -272,6 +274,7 @@ fn main() -> ExitCode {
             setup::download_models(c, &names, force)
         }
         Cmd::Models(ModelsCmd::List) => setup::list_models(c),
+        Cmd::Models(ModelsCmd::Dir) => setup::models_dir(c),
         Cmd::Models(ModelsCmd::Warmup) => setup::warmup(c),
         Cmd::Runtime(RuntimeCmd::Download {
             dir,

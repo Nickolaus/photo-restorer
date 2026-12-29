@@ -230,6 +230,11 @@ pub fn download_models(config: &Path, names: &[String], force: bool) -> CmdResul
     Ok(0)
 }
 
+pub fn models_dir(config: &Path) -> CmdResult {
+    out(load_or_default(config)?.models_dir.display());
+    Ok(0)
+}
+
 pub fn list_models(config: &Path) -> CmdResult {
     let dir = load_or_default(config)?.models_dir;
     let show = |name: &str, file: &str, purpose: &str, more: String| {
