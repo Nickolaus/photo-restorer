@@ -1,0 +1,348 @@
+//! Whole runs without any model: caching, interrupted runs, damaged cache files and the backup.
+
+use phr_app::engine::Engine;
+use phr_app::items::{Item, discover};
+use phr_app::pipeline::{Manifest, RunOptions, Summary, run};
+use phr_core::config::Config;
+use phr_imaging::buffer::Rgb32;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The test picture is small, so its dust is large for a slide.
+const DUST: &str = "[steps.dust]\nreference_long_edge = 320\n";
+const TELEA: &str = "[steps.dust]\nreference_long_edge = 320\n[steps.inpaint]\nmethod = \"telea\"\n\
+                     [steps.denoise]\nmethod = \"nlmeans\"\n";
+
+struct Env {
+    dir: tempfile::TempDir,
+    cfg: Config,
+}
+
+/// Grainy, so denoising has work to do, with a dark spot of dust.
+fn picture(seed: u64) -> Rgb32 {
+    let mut s = seed;
+    let mut img = Rgb32::from_fn(320, 240, |_, _| [0.0; 3]);
+    for (i, px) in img
+        .as_mut_slice()
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let (x, y) = (i % 320, i / 320);
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        let grain = (s >> 40) as f32 / (1u64 << 24) as f32 * 0.04;
+        let dust = (100..103).contains(&x) && (80..83).contains(&y);
+        px.fill(if dust { 0.02 } else { 0.5 + grain });
+    }
+    img
+}
+
+fn config(dir: &Path, more: &str) -> Config {
+    let text = format!(
+        "input_dir = \"input\"\nmodels_dir = \"models\"\ndevice = \"cpu\"\n{more}\n\
+         [runtime]\ndir = \"no-runtime\"\n[steps.export]\ncopy_metadata = false\n"
+    );
+    Config::from_toml(&text, &dir.join("config.toml")).unwrap()
+}
+
+fn env(files: &[&str], more: &str) -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    for (i, f) in files.iter().enumerate() {
+        let p = dir.path().join("input").join(f);
+        phr_io::write_jpeg(&p, &picture(i as u64 + 7), None, 92).unwrap();
+    }
+    let cfg = config(dir.path(), more);
+    Env { dir, cfg }
+}
+
+impl Env {
+    fn items(&self) -> Vec<Item> {
+        discover(&self.cfg).items
+    }
+
+    /// A file of the first image in work_dir.
+    fn file(&self, name: &str) -> PathBuf {
+        self.cfg
+            .work_dir
+            .join(self.items()[0].id.as_str())
+            .join(name)
+    }
+
+    fn manifest(&self) -> Manifest {
+        let id = &self.items()[0].id;
+        let text = std::fs::read(self.cfg.manifest_dir.join(format!("{id}.json"))).unwrap();
+        serde_json::from_slice(&text).unwrap()
+    }
+
+    fn run_with(&self, force: bool, cancel_at: Option<&str>) -> Summary {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let log = |m: String| {
+            if cancel_at.is_some_and(|c| m.trim_start().starts_with(c)) {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        };
+        let opt = RunOptions {
+            force,
+            workers: 2,
+            cancel: cancel.clone(),
+            log: &log,
+            overview_dir: None,
+        };
+        run(&self.cfg, &Engine::new(&self.cfg), &self.items(), &opt)
+    }
+
+    fn run(&self) -> Summary {
+        self.run_with(false, None)
+    }
+}
+
+#[test]
+fn only_the_changed_stage_runs_again() {
+    let mut e = env(&["a.jpg", "sub/b.jpg"], TELEA);
+    let s = e.run();
+    assert_eq!((s.ok, s.errors.len()), (2, 0), "{s:?}");
+    assert_eq!((s.cached.prepare, s.cached.gpu, s.cached.finish), (0, 0, 0));
+    for f in ["a.tif", "a.jpg", "sub/b.tif", "sub/b.jpg"] {
+        assert!(e.cfg.output_dir.join(f).is_file(), "{f}");
+    }
+    let m = e.manifest();
+    assert_eq!(m.status, "ok");
+    assert!(Path::new(&m.review_sheet.unwrap()).is_file());
+    assert_eq!(m.steps["dust"].metrics["spots"], 1);
+    assert_eq!(m.steps["inpaint"].metrics["telea_spots"], 1);
+
+    let s = e.run();
+    assert_eq!((s.ok, s.cached.prepare, s.cached.gpu), (2, 2, 2));
+    assert_eq!(s.cached.finish, 2);
+    let other = format!("{TELEA}[steps.color]\nneutralize_strength = 0.3");
+    e.cfg = config(e.dir.path(), &other);
+    let s = e.run();
+    assert_eq!((s.ok, s.cached.gpu, s.cached.finish), (2, 2, 0));
+}
+
+#[test]
+fn a_cleaned_checkpoint_comes_back_although_finish_is_cached() {
+    let e = env(&["a.jpg"], TELEA);
+    assert_eq!(e.run().ok, 1);
+    let before = std::fs::read(e.file("checkpoint.tif")).unwrap();
+    std::fs::remove_file(e.file("checkpoint.tif")).unwrap();
+    let s = e.run();
+    assert_eq!((s.cached.gpu, s.cached.finish), (0, 1));
+    assert_eq!(std::fs::read(e.file("checkpoint.tif")).unwrap(), before);
+    assert_eq!(e.run().cached.gpu, 1);
+}
+
+#[test]
+fn a_repeated_last_stage_gives_the_same_picture() {
+    let e = env(&["a.jpg"], TELEA);
+    assert_eq!(e.run().ok, 1);
+    let out = e.cfg.output_dir.join("a.tif");
+    let first = std::fs::read(&out).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    let s = e.run();
+    assert_eq!((s.ok, s.cached.gpu, s.cached.finish), (1, 1, 0));
+    assert!(std::fs::read(&out).unwrap() == first);
+}
+
+#[test]
+fn a_model_that_cannot_be_opened_is_tried_once() {
+    let more = "[[overrides]]\nmatch = \"b*\"\nsteps = { denoise = { half_precision = false } }";
+    let e = env(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"], more);
+    let lines = std::sync::Mutex::new(Vec::new());
+    let opt = RunOptions {
+        force: false,
+        workers: 1, // one after the other: a and c need another model than b
+        cancel: Arc::default(),
+        log: &|m| lines.lock().unwrap().push(m),
+        overview_dir: None,
+    };
+    assert_eq!(run(&e.cfg, &Engine::new(&e.cfg), &e.items(), &opt).ok, 4);
+    let lines = lines.into_inner().unwrap();
+    let tries = lines.iter().filter(|l| l.contains("SCUNet unavailable"));
+    assert_eq!(tries.count(), 2, "{lines:?}");
+}
+
+#[test]
+fn a_cancelled_run_keeps_finished_gpu_work() {
+    let mut e = env(&["a.jpg"], TELEA);
+    // the "gpu" line is logged before the image reaches the finish workers
+    let s = e.run_with(false, Some("gpu"));
+    assert!(s.interrupted && s.errors.is_empty(), "{s:?}");
+    assert_eq!((s.ok, e.manifest().status.as_str()), (0, "incomplete"));
+    let s = e.run();
+    assert_eq!((s.ok, s.cached.gpu, s.cached.finish), (1, 1, 0));
+
+    // new settings: the finished result of the old ones does not count
+    e.cfg = config(e.dir.path(), &format!("{TELEA}strength_luma = 0.9"));
+    assert_eq!(e.run_with(false, Some("gpu")).ok, 0);
+    let m = e.manifest();
+    assert_eq!((m.status.as_str(), m.outputs.len()), ("incomplete", 0));
+    assert!(!m.steps.contains_key("color"));
+    assert_eq!(e.run().ok, 1);
+
+    // also if only the last stage is missing
+    e.cfg = config(
+        e.dir.path(),
+        &format!("{TELEA}strength_luma = 0.9\n[steps.color]\nneutralize_strength = 0.3"),
+    );
+    for cancel_at in ["prepare", "gpu"] {
+        assert_eq!(e.run_with(false, Some(cancel_at)).ok, 0);
+        assert_eq!(e.manifest().status, "incomplete", "{cancel_at}");
+    }
+}
+
+#[test]
+fn images_a_cancelled_run_did_not_reach_keep_their_manifest() {
+    let mut e = env(&["a.jpg"], TELEA);
+    assert_eq!(e.run().ok, 1);
+    e.cfg = config(e.dir.path(), &format!("{TELEA}strength_luma = 0.9"));
+    let s = e.run_with(false, Some("=="));
+    assert!(s.interrupted && s.ok == 0, "{s:?}");
+    assert_eq!(e.manifest().status, "ok");
+}
+
+#[test]
+fn contradicting_overrides_only_stop_their_image() {
+    let more = format!(
+        "{TELEA}[[overrides]]\nmatch = \"a*\"\nsteps = {{ denoise = {{ noise_floor = 0.012 }} }}\n\
+         [[overrides]]\nmatch = \"*a.jpg\"\nsteps = {{ denoise = {{ noise_full = 0.008 }} }}\n"
+    );
+    let e = env(&["a.jpg", "b.jpg"], &more);
+    let s = e.run();
+    assert_eq!((s.ok, s.errors.len()), (1, 1), "{s:?}");
+    assert!(s.errors.values().all(|m| m.contains("overrides matching")));
+}
+
+#[test]
+fn a_missing_review_sheet_is_drawn_again() {
+    let mut e = env(&["a.jpg"], TELEA);
+    assert_eq!(e.run().ok, 1);
+    e.cfg = config(e.dir.path(), &format!("review_dir = \"other\"\n{TELEA}"));
+    let s = e.run();
+    assert_eq!((s.ok, s.cached.gpu, s.cached.finish), (1, 1, 0));
+    assert!(Path::new(&e.manifest().review_sheet.unwrap()).starts_with(e.dir.path().join("other")));
+}
+
+#[test]
+fn a_failed_checkpoint_write_leaves_no_valid_gpu_json() {
+    let e = env(&["a.jpg"], TELEA);
+    assert_eq!(e.run().ok, 1);
+    std::fs::remove_file(e.file("checkpoint.tif")).unwrap();
+    std::fs::create_dir(e.file("checkpoint.tif")).unwrap();
+    assert_eq!(e.run_with(true, None).errors.len(), 1);
+    assert!(!e.file("gpu.json").exists());
+    assert_eq!(e.manifest().status, "error");
+    std::fs::remove_dir(e.file("checkpoint.tif")).unwrap();
+    let s = e.run();
+    assert_eq!((s.ok, s.cached.gpu), (1, 0));
+}
+
+#[test]
+fn damaged_cache_files_are_made_again() {
+    let e = env(&["a.jpg"], TELEA);
+    assert_eq!(e.run().ok, 1);
+    for (broken, next) in [
+        ("checkpoint.tif", "finish.json"),
+        ("dust_mask.png", "gpu.json"),
+    ] {
+        // a picture of another size
+        let small = Rgb32::from_fn(9, 9, |_, _| [0.5; 3]);
+        phr_io::write_jpeg(&e.file(broken), &small, None, 90).unwrap();
+        std::fs::remove_file(e.file(next)).unwrap();
+        let s = e.run();
+        let error = s.errors.values().next().expect(broken);
+        assert!(error.contains("damaged"), "{error}");
+        assert_eq!(e.run().ok, 1, "{broken}");
+    }
+}
+
+#[test]
+fn without_changes_there_is_no_checkpoint() {
+    let e = env(
+        &["a.jpg"],
+        "[steps.dust]\nenabled = false\n[steps.denoise]\nenabled = false",
+    );
+    let s = e.run();
+    assert_eq!((s.ok, s.errors.len()), (1, 0), "{s:?}");
+    assert!(!e.file("checkpoint.tif").exists());
+    assert_eq!((e.run().cached.gpu, e.run().cached.finish), (1, 1));
+}
+
+#[test]
+fn models_that_cannot_be_opened_are_replaced_and_cached() {
+    // faces on: this must not be mistaken for restored faces later
+    let e = env(&["a.jpg"], &format!("{DUST}[steps.faces]\nenabled = true"));
+    for f in [
+        "lama_fp32_512.onnx",
+        "scunet_color_real_psnr_1024_fp16.onnx",
+        "yunet_2023mar_dynamic.onnx",
+        "codeformer_512.onnx",
+    ] {
+        phr_io::write_atomic(&e.cfg.models_dir.join("onnx").join(f), b"x").unwrap();
+    }
+    let s = e.run();
+    assert_eq!((s.ok, s.with_warnings.len()), (1, 1), "{s:?}");
+    let warnings = e.manifest().warnings.join("\n");
+    for step in ["dust: ", "inpaint: ", "denoise: ", "faces: "] {
+        assert!(warnings.contains(step), "{step} in {warnings}");
+    }
+    let s = e.run();
+    assert_eq!((s.cached.prepare, s.cached.gpu, s.cached.finish), (1, 1, 1));
+}
+
+#[test]
+fn images_with_the_same_output_are_not_processed() {
+    let e = env(&["a.jpg", "a.jpeg", "b.jpg"], TELEA);
+    let s = e.run();
+    assert_eq!((s.images, s.ok, s.errors.len()), (3, 1, 2), "{s:?}");
+    assert!(!e.cfg.output_dir.join("a.tif").exists());
+}
+
+#[test]
+fn problems_of_the_original_are_reported() {
+    let e = env(&["cut.jpg", "no picture.jpg"], TELEA);
+    let input = e.dir.path().join("input");
+    let bytes = std::fs::read(input.join("cut.jpg")).unwrap();
+    std::fs::write(input.join("cut.jpg"), &bytes[..bytes.len() * 3 / 4]).unwrap();
+    std::fs::write(input.join("no picture.jpg"), b"text").unwrap();
+    let s = e.run();
+    assert_eq!((s.ok, s.errors.len()), (1, 1), "{s:?}");
+    let warnings = e.manifest().warnings;
+    assert!(warnings[0].starts_with("source: "), "{warnings:?}");
+}
+
+#[test]
+fn the_backup_is_never_replaced() {
+    let e = env(
+        &["sub/a.jpg"],
+        &format!("originals_backup = \"backup\"\n{TELEA}"),
+    );
+    let src = e.items()[0].src.clone();
+    let backup = e.dir.path().join("backup/sub/a.jpg");
+    let first = std::fs::read(&src).unwrap();
+    assert_eq!(e.run().ok, 1);
+    assert_eq!(std::fs::read(&backup).unwrap(), first);
+    assert!(std::fs::metadata(&backup).unwrap().permissions().readonly());
+    assert_eq!(std::fs::read(&src).unwrap(), first);
+
+    // the original was scanned again: say so every time, until the user decides
+    phr_io::write_jpeg(&src, &picture(99), None, 90).unwrap();
+    for _ in 0..2 {
+        let s = e.run();
+        assert!(
+            s.errors.values().any(|m| m.contains("another version")),
+            "{s:?}"
+        );
+        assert_eq!(std::fs::read(&backup).unwrap(), first);
+    }
+    std::fs::rename(&backup, backup.with_file_name("a.old.jpg")).unwrap();
+    assert_eq!(e.run().ok, 1);
+    assert_eq!(
+        std::fs::read(&backup).unwrap(),
+        std::fs::read(&src).unwrap()
+    );
+}

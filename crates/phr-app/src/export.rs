@@ -3,7 +3,7 @@
 
 use crate::items::Item;
 use crate::util::outside_input;
-use phr_core::config::{Config, ConfigError, ExportParams, Steps, real_path};
+use phr_core::config::{Config, ExportParams, Steps, real_path};
 use phr_imaging::buffer::Rgb32;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,13 +56,15 @@ fn upper(s: &str) -> String {
 
 /// Groups of images that cannot all be written: they have the same output file, such as `a.jpg` and
 /// `a.tif` in one folder (outputs are named after the stem), or one needs a folder where another
-/// writes a file. Names are compared case-insensitively, as on
+/// writes a file. Images with contradicting overrides are left out: they are never written. Names are compared case-insensitively, as on
 /// Windows, and links between output folders are followed.
-pub fn output_collisions(cfg: &Config, items: &[Item]) -> Result<Vec<Vec<String>>, ConfigError> {
+pub fn output_collisions(cfg: &Config, items: &[Item]) -> Vec<Vec<String>> {
     let mut folders: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     let mut by_file: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
     for i in items {
-        let steps = cfg.steps_for(&i.rel)?;
+        let Ok(steps) = cfg.steps_for(&i.rel) else {
+            continue;
+        };
         for file in output_files(&output_base(cfg, i, &steps), &steps.export) {
             let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else {
                 continue;
@@ -88,7 +90,7 @@ pub fn output_collisions(cfg: &Config, items: &[Item]) -> Result<Vec<Vec<String>
     }
     // the TIFF and the JPEG usually give the same group
     let groups: BTreeSet<_> = by_file.into_values().filter(|v| v.len() > 1).collect();
-    Ok(groups.into_iter().map(Vec::from_iter).collect())
+    groups.into_iter().map(Vec::from_iter).collect()
 }
 
 /// Write the outputs `<out_base>.tif` and `.jpg`. Returns them, the metrics and warnings.
@@ -141,7 +143,7 @@ mod tests {
         }
         let text = format!("input_dir = \"in\"\noutput_dir = \"out\"\n{more}");
         let cfg = Config::from_toml(&text, &dir.join("c.toml")).unwrap();
-        output_collisions(&cfg, &discover(&cfg).items).unwrap()
+        output_collisions(&cfg, &discover(&cfg).items)
     }
 
     #[test]

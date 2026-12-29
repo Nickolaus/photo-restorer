@@ -15,6 +15,7 @@ phr-imaging = { path = "crates/phr-imaging" }
 phr-infer = { path = "crates/phr-infer" }
 phr-io = { path = "crates/phr-io" }
 
+crossbeam-channel = "0.5"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 font8x8 = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }

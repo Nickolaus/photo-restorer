@@ -1,10 +1,10 @@
-//! JSON files, file stamps and the protection of the originals.
+//! JSON files, cache keys, file stamps and the protection of the originals.
 
 use phr_core::config::path_within;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
 /// `None` if the file is missing or does not fit: all JSON files read here can be rebuilt.
 pub fn read_json<T: DeserializeOwned>(p: &Path) -> Option<T> {
@@ -16,6 +16,16 @@ pub fn read_json<T: DeserializeOwned>(p: &Path) -> Option<T> {
 pub fn write_json<T: Serialize + ?Sized>(p: &Path, v: &T) -> phr_io::Result<()> {
     let text = serde_json::to_string_pretty(v).map_err(|e| phr_io::IoError::encode(p, e))?;
     phr_io::write_atomic(p, text.as_bytes())
+}
+
+/// Cache key: hash of the parameters and versions a result depends on. Objects have sorted keys.
+pub fn key(parts: &serde_json::Value) -> String {
+    phr_io::hash::sha256_bytes(parts.to_string().as_bytes())[..24].to_string()
+}
+
+/// Seconds since `t`, rounded for the records.
+pub fn secs(t: Instant) -> f64 {
+    phr_core::metrics::round(t.elapsed().as_secs_f64(), 2)
 }
 
 /// Size and modification time (ns) of a file: if both are unchanged, so is the content.
