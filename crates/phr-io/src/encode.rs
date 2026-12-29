@@ -86,10 +86,12 @@ pub fn write_mask(path: &Path, mask: &Mask) -> Result<()> {
     write_atomic(path, &out)
 }
 
-/// Lossless 16-bit cache image.
-pub fn write_checkpoint(path: &Path, img: &Rgb32) -> Result<()> {
+/// 16-bit cache image. Returns the picture as [`read_checkpoint`] would: going on with the more
+/// exact one would give another result than starting from the cache.
+pub fn write_checkpoint(path: &Path, img: &Rgb32) -> Result<Rgb32> {
     let b = tiff16_bytes(img, None, 1).map_err(|e| IoError::encode(path, e))?;
-    write_atomic(path, &b)
+    write_atomic(path, &b)?;
+    Ok(img.to_u16().to_f32())
 }
 
 pub fn read_checkpoint(path: &Path) -> Result<Rgb32> {
@@ -130,6 +132,16 @@ mod tests {
         assert_eq!(info.bit_depth, 16);
         assert_eq!(info.icc_profile.as_deref(), Some(&icc[..]));
         assert_eq!(a.to_u16().as_slice(), b.to_u16().as_slice());
+    }
+
+    #[test]
+    fn a_checkpoint_is_read_as_it_was_returned() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.tif");
+        let mut a = img();
+        a.set_px(3, 3, [-0.2, 1.3, 0.1234567]);
+        let returned = write_checkpoint(&p, &a).unwrap();
+        assert!(returned.as_slice() == read_checkpoint(&p).unwrap().as_slice());
     }
 
     #[test]
