@@ -679,6 +679,7 @@ dependencies = [
  "phr-imaging",
  "phr-infer",
  "phr-io",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",

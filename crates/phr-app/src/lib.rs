@@ -6,4 +6,5 @@ pub mod engine;
 pub mod export;
 pub mod items;
 pub mod models;
+pub mod review;
 pub mod util;
