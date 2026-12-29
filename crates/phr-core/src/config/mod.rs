@@ -4,10 +4,11 @@
 mod paths;
 mod schema;
 
+pub use paths::{path_within, real_path};
 pub use schema::*;
 
 use crate::glob::fnmatch;
-use paths::{normalize, path_within};
+use paths::normalize;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]

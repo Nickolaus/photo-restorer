@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 phr-core.workspace = true
+phr-imaging.workspace = true
 phr-io.workspace = true
 serde.workspace = true
 

@@ -487,6 +487,7 @@ name = "phr-app"
 version = "0.2.0"
 dependencies = [
  "phr-core",
+ "phr-imaging",
  "phr-io",
  "serde",
  "tempfile",

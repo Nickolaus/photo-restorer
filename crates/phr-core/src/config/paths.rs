@@ -90,20 +90,25 @@ pub fn resolve(p: &Path, base: &Path) -> PathBuf {
 }
 
 /// `p` with links, junctions and mapped drives resolved, as far as it exists.
-fn real(p: &Path) -> PathBuf {
-    let p = normalize(p);
-    p.ancestors()
-        .find_map(|a| {
-            let rest = p.strip_prefix(a).ok()?;
-            Some(std::fs::canonicalize(a).ok()?.join(rest))
-        })
-        .unwrap_or(p.clone())
+pub fn real_path(p: &Path) -> PathBuf {
+    // Windows resolves `..` before links, and so does `absolute` there. Elsewhere `..` stays and
+    // is the parent of the link's target: go through the path part by part, as the system does.
+    let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        out = normalize(&out.join(c));
+        // a drive without a root (`C:`) would be its current folder
+        if !matches!(c, Component::Prefix(_)) {
+            out = std::fs::canonicalize(&out).unwrap_or(out);
+        }
+    }
+    out
 }
 
 /// Is `p` equal to or inside `dir`, also through links? (case-insensitive on Windows)
 pub fn path_within(p: &Path, dir: &Path) -> bool {
     let key = |x: &Path| -> Vec<String> {
-        real(x)
+        real_path(x)
             .components()
             .map(|c| {
                 let s = c.as_os_str().to_string_lossy().replace('\\', "/");
@@ -132,6 +137,20 @@ mod tests {
         assert!(path_within(Path::new("/a/in"), Path::new("/a/in")));
         assert!(!path_within(Path::new("/a/input2"), Path::new("/a/in")));
         assert!(!path_within(Path::new("/a"), Path::new("/a/in")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_parent_of_a_link_is_that_of_its_target() {
+        let t = tempfile::tempdir().unwrap();
+        let (input, out) = (t.path().join("in"), t.path().join("out"));
+        std::fs::create_dir_all(input.join("sub")).unwrap();
+        std::fs::create_dir(&out).unwrap();
+        std::os::unix::fs::symlink(input.join("sub"), out.join("link")).unwrap();
+        assert!(path_within(&out.join("link/../new/a.jpg"), &input));
+        assert!(!path_within(&out.join("new/../a.jpg"), &input));
+        // the writer creates `new`, and then the link is followed
+        assert!(path_within(&out.join("new/../link/a.jpg"), &input));
     }
 
     #[test]
