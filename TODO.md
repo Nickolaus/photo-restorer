@@ -61,10 +61,12 @@ colorization of the result, invisible watermarks; they invent content or alter p
 
 ## Grain and repairs
 
-- **Grain in repairs:** LaMa's fills have slightly less grain than their surroundings and a faint
-  regular grid. Check blind whether that is visible before building anything.
 - **Telea:** scale `telea_max_area_px` with the picture or drop it from `auto`; on large scans it fills
   almost nothing.
+
+Not needed: matching the grain in repairs. LaMa's fills have slightly less grain than their surroundings,
+but in a blind comparison at 200 % repaired and untouched spots could not be told apart. Fills longer
+than 130 px were not part of it.
 
 ## Faces
 
