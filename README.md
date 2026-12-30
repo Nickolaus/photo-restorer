@@ -13,6 +13,9 @@ target/release/phr init --input <your slides>  # writes config.toml; the slides 
 mise run sample 20                             # restores 20 of them: see output/ and review/
 ```
 
+`mise run dist` puts the application and its models into `dist/photo-restorer`, to copy to a PC
+without these tools. `START.txt` in there tells how to go on.
+
 ## License
 
 [MIT + No Capture (MITNC-1.1)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE), see

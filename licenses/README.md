@@ -10,6 +10,9 @@ photo-restorer itself: see `LICENSE` in the folder above.
 | Alignment of faces follows facexlib | MIT, `facexlib.txt` | https://github.com/xinntao/facexlib |
 | Several image operations follow OpenCV | Apache-2.0, `opencv.txt` | https://github.com/opencv/opencv |
 
+The portable folder made by `mise run dist` also holds the licenses of the Rust crates
+(`rust-crates.txt`) and of the Rust standard library (`rust-library.html`) that are part of `phr`.
+
 Not included anywhere, each with its own license: ONNX Runtime and the NVIDIA libraries, which
 `phr runtime download` gets from their publishers, ExifTool, and the CodeFormer model, whose license
 forbids commercial use.

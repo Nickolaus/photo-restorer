@@ -55,6 +55,10 @@ run = "cargo run -q --release -p phr-cli -- models warmup"
 description = "Convert the downloaded SCUNet and YuNet weights to ONNX and compare the results"
 run = "uv run --script mise-tasks/export_onnx.py"
 
+[tasks.dist]
+description = "Put phr, the models and all licenses into dist/photo-restorer, to copy to another PC"
+run = "uv run --script mise-tasks/dist.py"
+
 [tasks.sample]
 description = "Process a sample of N images from input_dir: mise run sample 20"
 run = "cargo run -q --release -p phr-cli -- run --sample"
