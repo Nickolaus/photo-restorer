@@ -23,7 +23,7 @@
 # ///
 """Convert the weights `phr models download` has fetched to the ONNX models phr uses.
 
-    mise run models-export [--only scunet yunet codeformer] [--force]
+    mise run models-export [--only scunet drunet yunet codeformer] [--force]
 
 Every model is compared with the original on the same input. Only if both give the same result is it
 put into the folder onnx/ of the models folder and its sha256 recorded in onnx/onnx.lock.json, which
@@ -41,12 +41,14 @@ from pathlib import Path
 
 import numpy as np
 
-TILE = 1024  # SCUNet tile size, fixed in the exported model
+TILE = 1024  # tile size of the denoising models, fixed in the exported files
+SIGMA = 15  # noise level (of 255) DRUNet is told, fixed in the exported model
 MIN_PSNR = 40.0
 
 # the same as in crates/phr-app/src/models.rs (a test there compares them)
 SOURCES = {
     "scunet": ("scunet_color_real_psnr.pth", "fa78899ba2caec9d235a900e91d96c689da71c42029230c2028b00f09f809c2e"),
+    "drunet": ("drunet_color.pth", "479abe3c5327dfd10ff54a80ec7d4098ca80752a5c9492cdff31cee430bec4b4"),
     "yunet": ("face_detection_yunet_2023mar.onnx", "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
     "codeformer": ("codeformer.pth", "1009e537e0c2a07d4cabce6355f53cb66767cd4b4297ec7a4a64ca4b8a5684b7"),
 }
@@ -113,23 +115,47 @@ def torch_export(model, args: tuple, dst: Path, input_names: list[str]) -> None:
     )
 
 
-def export_scunet(src: Path, out: Path) -> dict[str, dict]:
+def export_denoiser(model, name: str, out: Path) -> dict[str, dict]:
     import onnx
     import torch
     from onnxconverter_common import float16
-    from spandrel import ModelLoader
 
-    model = ModelLoader(device="cpu").load_from_file(str(src)).eval().model.float()
     x = picture(TILE)
     with torch.inference_mode():
         expected = model(torch.from_numpy(x)).numpy()
-    fp32 = out / f"scunet_color_real_psnr_{TILE}_fp32.onnx"
-    fp16 = out / f"scunet_color_real_psnr_{TILE}_fp16.onnx"
+    fp32 = out / f"{name}_{TILE}_fp32.onnx"
+    fp16 = out / f"{name}_{TILE}_fp16.onnx"
     with torch.no_grad():
         torch_export(model, (torch.from_numpy(x),), fp32, ["input"])
     # half precision inside, inputs and outputs stay fp32
     onnx.save(float16.convert_float_to_float16(onnx.load(str(fp32)), keep_io_types=True), str(fp16))
     return {f.name: compare(f, expected, run(f, {"input": x})[0]) for f in (fp32, fp16)}
+
+
+def export_scunet(src: Path, out: Path) -> dict[str, dict]:
+    from spandrel import ModelLoader
+
+    model = ModelLoader(device="cpu").load_from_file(str(src)).eval().model.float()
+    return export_denoiser(model, "scunet_color_real_psnr", out)
+
+
+def export_drunet(src: Path, out: Path) -> dict[str, dict]:
+    import torch
+    from spandrel import ModelLoader
+
+    class Drunet(torch.nn.Module):
+        """With a fixed noise level; the network takes it as a fourth channel."""
+
+        def __init__(self, net):
+            super().__init__()
+            self.net = net
+            self.register_buffer("level", torch.full((1, 1, TILE, TILE), SIGMA / 255))
+
+        def forward(self, x):
+            return self.net(torch.cat([x, self.level], 1))
+
+    net = ModelLoader(device="cpu").load_from_file(str(src)).eval().model.float()
+    return export_denoiser(Drunet(net).eval(), f"drunet_color_sigma{SIGMA}", out)
 
 
 def export_yunet(src: Path, out: Path) -> dict[str, dict]:
@@ -189,7 +215,9 @@ def export_codeformer(src: Path, out: Path) -> dict[str, dict]:
     return {dst.name: compare(dst, (expected + 1) / 2, (got + 1) / 2)}
 
 
-EXPORTS = {"scunet": export_scunet, "yunet": export_yunet, "codeformer": export_codeformer}
+EXPORTS = {
+    "scunet": export_scunet, "drunet": export_drunet, "yunet": export_yunet, "codeformer": export_codeformer,
+}
 
 
 def up_to_date(out: Path, entry: dict | None) -> bool:
@@ -200,8 +228,8 @@ def up_to_date(out: Path, entry: dict | None) -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Convert the downloaded model weights to ONNX.")
-    ap.add_argument("--only", nargs="+", choices=EXPORTS, default=["scunet", "yunet"],
-                    help="default: scunet yunet (codeformer has a non-commercial license)")
+    ap.add_argument("--only", nargs="+", choices=EXPORTS, default=["drunet", "yunet"],
+                    help="default: drunet yunet (scunet is optional, codeformer has a non-commercial license)")
     ap.add_argument("--force", action="store_true", help="convert again even if the models are there")
     args = ap.parse_args()
     # hundreds, all expected: sizes become constants, tiny numbers are rounded for half precision, the

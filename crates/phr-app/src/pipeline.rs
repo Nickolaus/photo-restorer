@@ -3,7 +3,7 @@
 //! Steps (fixed order) and the stage they run in:
 //!
 //!   prepare (CPU, parallel workers): hash + optional backup of the original, dust detection → mask
-//!   gpu     (one thread, owns the models): inpaint (LaMa/Telea), denoise (SCUNet/NL-means)
+//!   gpu     (one thread, owns the models): inpaint (LaMa/Telea), denoise (SCUNet/DRUNet/NL-means)
 //!           (blending and writing the checkpoint are left to the finish workers)
 //!   finish  (CPU, parallel workers): scan border trim, color correction, faces (optional), export, review sheet
 //!

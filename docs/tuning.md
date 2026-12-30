@@ -45,6 +45,14 @@ The review sheet shows in red what is replaced.
 | colored blotches in dark areas | raise `strength_chroma` |
 | a fine-grained slide loses its grain | raise `noise_floor` and `noise_full`; the manifest has the measured grain in `noise_before` |
 
+`method = "scunet"` uses another model that takes twice as long and shifts colors a little more. Get
+it first:
+
+```text
+target/release/phr models download scunet
+mise run models-export -- --only scunet
+```
+
 ## Color and brightness (`[steps.color]`)
 
 | Problem | Change |

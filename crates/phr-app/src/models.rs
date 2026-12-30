@@ -2,7 +2,7 @@
 //!
 //! Runtime models are ONNX files in `models_dir`:
 //!  * downloaded and pinned by sha256: LaMa (Carve ONNX export at a fixed revision);
-//!  * produced locally by `mise run models-export` from pinned downloads: SCUNet and CodeFormer
+//!  * produced locally by `mise run models-export` from pinned downloads: SCUNet, DRUNet and CodeFormer
 //!    (PyTorch weights), YuNet (published ONNX re-saved with a dynamic input size). Their hashes
 //!    are recorded by the export in `onnx/onnx.lock.json`.
 //!
@@ -10,6 +10,7 @@
 //! `models_dir/.verified.json`, so later runs do not re-hash gigabytes.
 
 use crate::util::{file_stamp, read_json, write_json};
+use phr_core::config::DenoiseMethod;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -24,6 +25,8 @@ pub enum Model {
     Lama,
     Scunet,
     ScunetFp32,
+    Drunet,
+    DrunetFp32,
     Yunet,
     CodeFormer,
 }
@@ -43,6 +46,7 @@ pub enum Origin {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Scunet,
+    Drunet,
     Yunet,
     CodeFormer,
 }
@@ -57,7 +61,12 @@ pub struct SourceSpec {
 }
 
 impl Source {
-    pub const ALL: [Source; 3] = [Source::Scunet, Source::Yunet, Source::CodeFormer];
+    pub const ALL: [Source; 4] = [
+        Source::Scunet,
+        Source::Drunet,
+        Source::Yunet,
+        Source::CodeFormer,
+    ];
 
     pub fn spec(self) -> SourceSpec {
         match self {
@@ -66,8 +75,16 @@ impl Source {
                 file: "scunet_color_real_psnr.pth",
                 url: "https://github.com/cszn/KAIR/releases/download/v1.0/scunet_color_real_psnr.pth",
                 sha256: "fa78899ba2caec9d235a900e91d96c689da71c42029230c2028b00f09f809c2e",
-                purpose: "SCUNet weights (source of the denoise ONNX)",
+                purpose: "SCUNet weights (source of the slower denoise ONNX)",
                 license: "Apache-2.0 (https://github.com/cszn/SCUNet)",
+            },
+            Source::Drunet => SourceSpec {
+                name: "drunet",
+                file: "drunet_color.pth",
+                url: "https://github.com/cszn/KAIR/releases/download/v1.0/drunet_color.pth",
+                sha256: "479abe3c5327dfd10ff54a80ec7d4098ca80752a5c9492cdff31cee430bec4b4",
+                purpose: "DRUNet weights (source of the denoise ONNX)",
+                license: "MIT (https://github.com/cszn/KAIR)",
             },
             Source::Yunet => SourceSpec {
                 name: "yunet",
@@ -97,13 +114,26 @@ pub struct ModelSpec {
 }
 
 impl Model {
-    pub const ALL: [Model; 5] = [
+    pub const ALL: [Model; 7] = [
         Model::Lama,
         Model::Scunet,
         Model::ScunetFp32,
+        Model::Drunet,
+        Model::DrunetFp32,
         Model::Yunet,
         Model::CodeFormer,
     ];
+
+    /// The model a denoising method runs, if it runs one.
+    pub fn denoiser(method: DenoiseMethod, half_precision: bool) -> Option<Model> {
+        match (method, half_precision) {
+            (DenoiseMethod::Scunet, true) => Some(Model::Scunet),
+            (DenoiseMethod::Scunet, false) => Some(Model::ScunetFp32),
+            (DenoiseMethod::Drunet, true) => Some(Model::Drunet),
+            (DenoiseMethod::Drunet, false) => Some(Model::DrunetFp32),
+            (DenoiseMethod::Nlmeans | DenoiseMethod::None, _) => None,
+        }
+    }
 
     pub fn spec(self) -> ModelSpec {
         match self {
@@ -127,6 +157,18 @@ impl Model {
                 file: "onnx/scunet_color_real_psnr_1024_fp32.onnx",
                 origin: Origin::Export(Source::Scunet),
                 purpose: "real-world color denoising, fp32 (half_precision = false)",
+            },
+            Model::Drunet => ModelSpec {
+                name: "drunet",
+                file: "onnx/drunet_color_sigma15_1024_fp16.onnx",
+                origin: Origin::Export(Source::Drunet),
+                purpose: "color denoising, fp16 (half_precision = true)",
+            },
+            Model::DrunetFp32 => ModelSpec {
+                name: "drunet-fp32",
+                file: "onnx/drunet_color_sigma15_1024_fp32.onnx",
+                origin: Origin::Export(Source::Drunet),
+                purpose: "color denoising, fp32 (half_precision = false)",
             },
             Model::Yunet => ModelSpec {
                 name: "yunet",
@@ -158,7 +200,7 @@ pub enum ModelError {
         path: String,
         hint: String,
     },
-    #[error("unknown model '{0}' (known: lama, yunet, scunet, codeformer)")]
+    #[error("unknown model '{0}' (known: lama, yunet, scunet, drunet, codeformer)")]
     Unknown(String),
     #[error("{0}")]
     Other(String),
@@ -345,9 +387,9 @@ fn download_within(
     Ok(())
 }
 
-/// Everything the default settings need. CodeFormer must be asked for by name: it is off by
-/// default and its license forbids commercial use.
-const DEFAULT_DOWNLOADS: [&str; 3] = ["lama", "yunet", "scunet"];
+/// Everything the default settings need. SCUNet and CodeFormer must be asked for by name: they are
+/// off by default, and the license of CodeFormer forbids commercial use.
+const DEFAULT_DOWNLOADS: [&str; 3] = ["lama", "yunet", "drunet"];
 
 /// File, URL and sha256 behind a name of `phr models download`, and the source it is, if any.
 fn pinned(name: &str) -> Option<(Option<Source>, &'static str, &'static str, &'static str)> {

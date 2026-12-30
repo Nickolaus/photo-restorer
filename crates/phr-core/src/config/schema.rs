@@ -324,11 +324,24 @@ impl Default for InpaintParams {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum DenoiseMethod {
-    /// SCUNet real-image model (GPU)
+    /// DRUNet, a model for even noise (GPU)
+    Drunet,
+    /// SCUNet, a model for real photos (GPU); takes twice as long
     Scunet,
     /// classical non-local means (CPU)
     Nlmeans,
     None,
+}
+
+impl DenoiseMethod {
+    /// Name of the model the method runs, if it runs one.
+    pub fn model_name(self) -> Option<&'static str> {
+        match self {
+            Self::Scunet => Some("SCUNet"),
+            Self::Drunet => Some("DRUNet"),
+            Self::Nlmeans | Self::None => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -358,7 +371,7 @@ impl Default for DenoiseParams {
     fn default() -> Self {
         Self {
             enabled: true,
-            method: DenoiseMethod::Scunet,
+            method: DenoiseMethod::Drunet,
             strength_luma: 0.35,
             strength_chroma: 0.85,
             adaptive: true,

@@ -125,16 +125,23 @@ fn all_steps(cfg: &Config) -> Vec<Steps> {
 /// enough if each condition is met somewhere.
 fn needed(m: Model, steps: &[Steps]) -> bool {
     let any = |f: fn(&Steps) -> bool| steps.iter().any(f);
-    let scunet =
-        || any(|s| s.denoise.enabled) && any(|s| s.denoise.method == DenoiseMethod::Scunet);
+    let denoiser = |method, half_precision| {
+        any(|s| s.denoise.enabled)
+            && steps.iter().any(|s| s.denoise.method == method)
+            && steps
+                .iter()
+                .any(|s| s.denoise.half_precision == half_precision)
+    };
     match m {
         Model::Lama => {
             any(|s| s.dust.enabled)
                 && any(|s| s.inpaint.enabled)
                 && any(|s| s.inpaint.method != InpaintMethod::Telea)
         }
-        Model::Scunet => scunet() && any(|s| s.denoise.half_precision),
-        Model::ScunetFp32 => scunet() && any(|s| !s.denoise.half_precision),
+        Model::Scunet => denoiser(DenoiseMethod::Scunet, true),
+        Model::ScunetFp32 => denoiser(DenoiseMethod::Scunet, false),
+        Model::Drunet => denoiser(DenoiseMethod::Drunet, true),
+        Model::DrunetFp32 => denoiser(DenoiseMethod::Drunet, false),
         Model::Yunet => {
             any(|s| s.faces.enabled) || (any(|s| s.dust.enabled) && any(|s| s.dust.protect_faces))
         }
@@ -280,9 +287,9 @@ pub fn warmup(config: &Path) -> CmdResult {
             Model::Lama => engine
                 .open_lama(batch.unwrap_or(1))
                 .map(|l| l.provider.to_string()),
-            Model::Scunet | Model::ScunetFp32 => engine
-                .open_scunet(m == Model::Scunet)
-                .map(|s| s.provider.to_string()),
+            Model::Scunet | Model::ScunetFp32 | Model::Drunet | Model::DrunetFp32 => {
+                engine.open_denoiser(m).map(|d| d.provider.to_string())
+            }
             Model::Yunet => there(engine.detector().is_some()),
             Model::CodeFormer => there(engine.restorer().is_some()),
         };
@@ -353,6 +360,9 @@ mod tests {
         let two = "steps = { denoise = { enabled = false } }\n\
                    [[overrides]]\nmatch = \"a/*\"\nsteps = { denoise = { enabled = true } }\n\
                    [[overrides]]\nmatch = \"*b*\"\nsteps = { denoise = { half_precision = false } }\n";
-        assert!(needs(Model::ScunetFp32, two));
+        assert!(needs(Model::DrunetFp32, two));
+        let other = "steps = { denoise = { method = \"scunet\" } }";
+        assert!(needs(Model::Scunet, other) && !needs(Model::Drunet, other));
+        assert!(needs(Model::Drunet, "") && !needs(Model::Scunet, ""));
     }
 }

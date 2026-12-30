@@ -5,7 +5,9 @@
 use crate::models::{self, Model, Verified};
 use phr_core::config::{Config, Device};
 use phr_core::ports::{FaceDetector, FaceRestorer};
-use phr_infer::{SessionFactory, codeformer::CodeFormer, lama::Lama, scunet::Scunet, yunet::Yunet};
+use phr_infer::{
+    SessionFactory, codeformer::CodeFormer, denoiser::DenoiseModel, lama::Lama, yunet::Yunet,
+};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -56,7 +58,7 @@ fn resolve(cfg: &Config) -> (SessionFactory, DeviceInfo) {
     (factory, info)
 }
 
-/// Opens the models on demand. LaMa and SCUNet belong to the caller (the GPU thread); the face
+/// Opens the models on demand. LaMa and the denoising model belong to the caller (the GPU thread); the face
 /// models are opened once and shared by all workers.
 pub struct Engine {
     factory: SessionFactory,
@@ -143,13 +145,10 @@ impl Engine {
         self.open(Model::Lama, open, |m| &m.notes)
     }
 
-    pub fn open_scunet(&self, half_precision: bool) -> Result<Scunet, String> {
-        let model = if half_precision {
-            Model::Scunet
-        } else {
-            Model::ScunetFp32
-        };
-        let open = |f: &Verified| Scunet::open(&self.factory, &f.path, half_precision, &f.sha256);
+    /// `model`: one of [`Model::denoiser`].
+    pub fn open_denoiser(&self, model: Model) -> Result<DenoiseModel, String> {
+        let fp16 = matches!(model, Model::Scunet | Model::Drunet);
+        let open = |f: &Verified| DenoiseModel::open(&self.factory, &f.path, fp16, &f.sha256);
         self.open(model, open, |m| &m.notes)
     }
 }
@@ -169,7 +168,7 @@ mod tests {
         assert!(!e.device.tensorrt && e.device.runtime.is_none());
         assert!(e.detector().is_none() && e.detector().is_none());
         assert!(e.restorer().is_none());
-        assert!(e.open_lama(8).is_err() && e.open_scunet(true).is_err());
+        assert!(e.open_lama(8).is_err() && e.open_denoiser(Model::Scunet).is_err());
         let notes = e.notes();
         for (n, part) in notes.iter().zip([
             "phr runtime download",

@@ -26,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXE = "phr.exe" if sys.platform == "win32" else "phr"
 LAMA = "lama_fp32_512.onnx"
-CONVERTED = ["scunet", "yunet"]  # not everything in the lock file: it can also hold CodeFormer
+CONVERTED = ["drunet", "yunet"]  # not everything in the lock file: it can also hold SCUNet and CodeFormer
 
 START = """\
 photo-restorer

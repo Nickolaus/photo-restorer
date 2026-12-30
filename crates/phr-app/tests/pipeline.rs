@@ -150,20 +150,21 @@ fn a_repeated_last_stage_gives_the_same_picture() {
 
 #[test]
 fn a_model_that_cannot_be_opened_is_tried_once() {
-    let more = "[[overrides]]\nmatch = \"b*\"\nsteps = { denoise = { half_precision = false } }";
+    let more = "[[overrides]]\nmatch = \"b*\"\nsteps = { denoise = { half_precision = false } }\n\
+                [[overrides]]\nmatch = \"d*\"\nsteps = { denoise = { method = \"scunet\" } }";
     let e = env(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"], more);
     let lines = std::sync::Mutex::new(Vec::new());
     let opt = RunOptions {
         force: false,
-        workers: 1, // one after the other: a and c need another model than b
+        workers: 1, // one after the other: a and c need another model than b and d
         cancel: Arc::default(),
         log: &|m| lines.lock().unwrap().push(m),
         overview_dir: None,
     };
     assert_eq!(run(&e.cfg, &Engine::new(&e.cfg), &e.items(), &opt).ok, 4);
     let lines = lines.into_inner().unwrap();
-    let tries = lines.iter().filter(|l| l.contains("SCUNet unavailable"));
-    assert_eq!(tries.count(), 2, "{lines:?}");
+    let tries = lines.iter().filter(|l| l.contains("Net unavailable"));
+    assert_eq!(tries.count(), 3, "{lines:?}");
 }
 
 #[test]
@@ -278,7 +279,7 @@ fn models_that_cannot_be_opened_are_replaced_and_cached() {
     let e = env(&["a.jpg"], &format!("{DUST}[steps.faces]\nenabled = true"));
     for f in [
         "lama_fp32_512.onnx",
-        "scunet_color_real_psnr_1024_fp16.onnx",
+        "drunet_color_sigma15_1024_fp16.onnx",
         "yunet_2023mar_dynamic.onnx",
         "codeformer_512.onnx",
     ] {

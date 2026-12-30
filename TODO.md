@@ -61,7 +61,6 @@ colorization of the result, invisible watermarks; they invent content or alter p
 
 ## Grain and repairs
 
-- **Faster denoising:** DRUNet instead of SCUNet, in work.
 - **Grain in repairs:** LaMa's fills have slightly less grain than their surroundings and a faint
   regular grid. Check blind whether that is visible before building anything.
 - **Telea:** scale `telea_max_area_px` with the picture or drop it from `auto`; on large scans it fills

@@ -1,6 +1,7 @@
 //! Grain / noise reduction with separate luma and chroma strength.
 //!
 //! scunet : SCUNet real-image model (through the [`Denoiser`] port), tiled with feathered overlaps.
+//! drunet : DRUNet for noise of sigma 15 (of 255), run in the same way.
 //! nlmeans: classical non-local means on Lab (CPU), applied as a delta on the float image so
 //!          16-bit sources keep their precision.
 //! The denoised result is blended with the input in Lab: strength_luma keeps a natural amount of
@@ -445,13 +446,13 @@ pub fn run_model(
         });
     }
     let mut warnings = vec![];
-    let den = match (p.method, model) {
-        (DenoiseMethod::Scunet, Some(m)) => {
-            metrics.method = "scunet".into();
+    let den = match (p.method.model_name(), model) {
+        (Some(name), Some(m)) => {
+            metrics.method = name.to_lowercase();
             denoise_tiled(img, p.tile_px, p.tile_overlap_px, m)?
         }
-        (DenoiseMethod::Scunet, None) => {
-            warnings.push("SCUNet model unavailable: fell back to nlmeans".to_string());
+        (Some(name), None) => {
+            warnings.push(format!("{name} model unavailable: fell back to nlmeans"));
             metrics.method = "nlmeans".into();
             nlmeans_denoise(img, p.nlmeans_h)
         }
@@ -607,7 +608,11 @@ mod tests {
     fn tiny_images_are_denoised() {
         for (w, h) in [(0, 0), (0, 5), (1, 1), (3, 200), (33, 33)] {
             let img = Rgb32::from_fn(w, h, |x, y| [((x * 7 + y * 3) % 10) as f32 / 10.0; 3]);
-            for method in [DenoiseMethod::Scunet, DenoiseMethod::Nlmeans] {
+            for method in [
+                DenoiseMethod::Scunet,
+                DenoiseMethod::Drunet,
+                DenoiseMethod::Nlmeans,
+            ] {
                 let p = DenoiseParams {
                     method,
                     adaptive: false,
@@ -616,6 +621,26 @@ mod tests {
                 let out = denoise(&img, &p, Some(&mut Identity(256))).unwrap();
                 assert_eq!(out.image.unwrap().dims(), (w, h));
             }
+        }
+    }
+
+    #[test]
+    fn a_missing_model_is_named_and_replaced() {
+        let img = Rgb32::from_fn(64, 64, |x, y| [((x * 7 + y * 3) % 10) as f32 / 10.0; 3]);
+        for (method, name) in [
+            (DenoiseMethod::Scunet, "SCUNet"),
+            (DenoiseMethod::Drunet, "DRUNet"),
+        ] {
+            let p = DenoiseParams {
+                method,
+                adaptive: false,
+                ..Default::default()
+            };
+            let with = denoise(&img, &p, Some(&mut Identity(256))).unwrap();
+            assert_eq!(with.metrics.method, name.to_lowercase());
+            let without = denoise(&img, &p, None).unwrap();
+            assert_eq!(without.metrics.method, "nlmeans");
+            assert!(without.warnings[0].starts_with(name));
         }
     }
 

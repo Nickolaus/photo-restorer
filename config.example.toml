@@ -57,7 +57,7 @@ batch_size = 8
 
 [steps.denoise]                    # grain / noise
 enabled = true
-method = "scunet"                  # scunet | nlmeans | none
+method = "drunet"                  # drunet | scunet (takes twice as long) | nlmeans | none
 strength_luma = 0.35               # keep some grain for a natural film look
 strength_chroma = 0.85             # remove color noise
 adaptive = true                    # scale both strengths by the measured grain; clean images are not denoised

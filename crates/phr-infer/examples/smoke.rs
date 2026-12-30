@@ -6,7 +6,8 @@
 use phr_core::ports::{FaceDetector, FaceRestorer, Inpainter};
 use phr_imaging::buffer::{Mask, Rgb32};
 use phr_infer::{
-    SessionFactory, codeformer::CodeFormer, init_runtime, lama::Lama, scunet::Scunet, yunet::Yunet,
+    SessionFactory, codeformer::CodeFormer, denoiser::DenoiseModel, init_runtime, lama::Lama,
+    yunet::Yunet,
 };
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -50,14 +51,22 @@ fn main() {
         ]
     });
 
-    let model = onnx.join("scunet_color_real_psnr_1024_fp16.onnx");
-    let mut m = timed("open", || Scunet::open(&f, &model, true, &hash(&model))).expect("scunet");
-    println!("scunet on {} {:?}", m.provider, m.notes);
-    for _ in 0..3 {
-        timed("tile", || {
-            phr_core::steps::denoise::denoise_tiled(&img, 1024, 64, &mut m)
-        })
-        .expect("tile");
+    let scunet = "scunet_color_real_psnr_1024_fp16.onnx";
+    for file in ["drunet_color_sigma15_1024_fp16.onnx", scunet] {
+        let model = onnx.join(file);
+        if file == scunet && !model.is_file() {
+            println!("{file}: not there, optional");
+            continue;
+        }
+        let open = || DenoiseModel::open(&f, &model, true, &hash(&model));
+        let mut m = timed("open", open).expect(file);
+        println!("{file} on {} {:?}", m.provider, m.notes);
+        for _ in 0..3 {
+            timed("tile", || {
+                phr_core::steps::denoise::denoise_tiled(&img, 1024, 64, &mut m)
+            })
+            .expect("tile");
+        }
     }
 
     let model = onnx.join("lama_fp32_512.onnx");

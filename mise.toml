@@ -52,7 +52,7 @@ description = "Open the models once, so TensorRT builds its engines (minutes, on
 run = "cargo run -q --release -p phr-cli -- models warmup"
 
 [tasks.models-export]
-description = "Convert the downloaded SCUNet and YuNet weights to ONNX and compare the results"
+description = "Convert the downloaded DRUNet and YuNet weights to ONNX and compare the results"
 run = "uv run --script mise-tasks/export_onnx.py"
 
 [tasks.dist]

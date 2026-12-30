@@ -20,7 +20,7 @@ pub trait Inpainter: Send {
     fn fingerprint(&self) -> String;
 }
 
-/// Denoises one square tile (SCUNet) of [`Denoiser::tile_size`] pixels per side.
+/// Denoises one square tile (SCUNet, DRUNet) of [`Denoiser::tile_size`] pixels per side.
 pub trait Denoiser: Send {
     /// `planes`: the R, G and B planes one after the other. The result has the same layout; its
     /// values can lie slightly outside [0, 1].

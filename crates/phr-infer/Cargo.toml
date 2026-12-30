@@ -1,6 +1,6 @@
 [package]
 name = "phr-infer"
-description = "ONNX Runtime adapters: LaMa, SCUNet, CodeFormer, YuNet; session factory (TensorRT/CUDA/CPU)"
+description = "ONNX Runtime adapters: LaMa, SCUNet, DRUNet, CodeFormer, YuNet; session factory (TensorRT/CUDA/CPU)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

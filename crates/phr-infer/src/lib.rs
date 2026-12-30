@@ -3,9 +3,9 @@
 #![forbid(unsafe_code)]
 
 pub mod codeformer;
+pub mod denoiser;
 pub mod lama;
 pub mod runtime;
-pub mod scunet;
 pub mod session;
 mod tensor;
 pub mod yunet;

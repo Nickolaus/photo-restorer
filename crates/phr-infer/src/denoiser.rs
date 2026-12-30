@@ -1,5 +1,5 @@
-//! SCUNet (color, real-image PSNR model), exported with a fixed tile. Input and output RGB
-//! [0, 1]. fp16 inside TensorRT, f32 I/O.
+//! Denoising models (SCUNet, DRUNet), exported with a fixed tile. Input and output RGB [0, 1].
+//! fp16 inside TensorRT, f32 I/O.
 
 use crate::Result;
 use crate::session::{Provider, SessionFactory, SessionSpec};
@@ -12,14 +12,14 @@ use std::path::Path;
 /// Tile side of the exported model.
 pub const SIZE: usize = 1024;
 
-pub struct Scunet {
+pub struct DenoiseModel {
     session: Session,
     pub provider: Provider,
     pub notes: Vec<String>,
     fingerprint: String,
 }
 
-impl Scunet {
+impl DenoiseModel {
     pub fn open(factory: &SessionFactory, model: &Path, fp16: bool, sha256: &str) -> Result<Self> {
         let spec = SessionSpec {
             fp16,
@@ -30,12 +30,12 @@ impl Scunet {
             session,
             provider,
             notes,
-            fingerprint: format!("scunet-onnx:{sha256}:fp16={fp16}"),
+            fingerprint: format!("denoise-onnx:{sha256}:fp16={fp16}"),
         })
     }
 }
 
-impl Denoiser for Scunet {
+impl Denoiser for DenoiseModel {
     fn denoise_tile(&mut self, planes: Vec<f32>) -> PortResult<Vec<f32>> {
         let input = Tensor::from_array(([1, 3, SIZE, SIZE], planes))?;
         let outputs = self.session.run(ort::inputs![input])?;

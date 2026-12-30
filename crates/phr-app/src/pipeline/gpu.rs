@@ -1,13 +1,14 @@
-//! GPU stage (one thread, owns the models): inpaint (LaMa/Telea), denoise (SCUNet/NL-means).
+//! GPU stage (one thread, owns the models): inpaint (LaMa/Telea), denoise (SCUNet/DRUNet/
+//! NL-means).
 //! Blending the denoised image and writing the checkpoint need no GPU: the finish workers do it
 //! ([`Run::save_gpu`]), so the GPU can start the next image.
 
 use super::*;
 use crate::util::key;
-use phr_core::config::{DenoiseMethod, InpaintMethod};
+use phr_core::config::{DenoiseMethod, DenoiseParams, InpaintMethod};
 use phr_core::ports::{Denoiser, Inpainter};
 use phr_core::steps::{denoise, inpaint};
-use phr_infer::{lama::Lama, scunet::Scunet};
+use phr_infer::{denoiser::DenoiseModel, lama::Lama};
 
 /// Part of this stage's cache key: bump it when a change in this file can change results. The
 /// steps have their own versions.
@@ -17,7 +18,7 @@ pub const VERSION: &str = "2";
 #[derive(Default, PartialEq, Serialize)]
 pub(super) struct ModelsUsed {
     lama: Option<String>,
-    scunet: Option<String>,
+    denoiser: Option<String>,
 }
 
 pub(super) fn key_for(dust_key: &str, steps: &Steps, used: &ModelsUsed) -> String {
@@ -37,15 +38,11 @@ impl Run<'_> {
     /// The models this stage will use if they can be opened.
     pub(super) fn gpu_models(&self, s: &Steps) -> ModelsUsed {
         let lama = s.dust.enabled && s.inpaint.enabled && s.inpaint.method != InpaintMethod::Telea;
-        let scunet = s.denoise.enabled && s.denoise.method == DenoiseMethod::Scunet;
-        let scunet_file = if s.denoise.half_precision {
-            Model::Scunet
-        } else {
-            Model::ScunetFp32
-        };
+        let denoiser = Model::denoiser(s.denoise.method, s.denoise.half_precision)
+            .filter(|_| s.denoise.enabled);
         ModelsUsed {
             lama: lama.then(|| self.fingerprint(Model::Lama)).flatten(),
-            scunet: scunet.then(|| self.fingerprint(scunet_file)).flatten(),
+            denoiser: denoiser.and_then(|m| self.fingerprint(m)),
         }
     }
 
@@ -64,7 +61,7 @@ impl Run<'_> {
         let s = job.steps.clone();
         let do_inpaint = s.dust.enabled && s.inpaint.enabled;
         let do_denoise = s.denoise.enabled && s.denoise.method != DenoiseMethod::None;
-        let (mut lama, mut scunet) = (None, None);
+        let (mut lama, mut denoiser) = (None, None);
         if !job.gpu_cached {
             let mut used = self.gpu_models(&s);
             if do_inpaint {
@@ -75,14 +72,14 @@ impl Run<'_> {
                     used.lama = used.lama.filter(|_| lama.is_some());
                 }
             }
-            if do_denoise && s.denoise.method == DenoiseMethod::Scunet {
-                scunet = GpuModels::scunet(
-                    &mut models.scunet,
-                    &mut models.scunet_failed,
+            if s.denoise.enabled && s.denoise.method.model_name().is_some() {
+                denoiser = GpuModels::denoiser(
+                    &mut models.denoiser,
+                    &mut models.denoiser_failed,
                     self,
-                    s.denoise.half_precision,
+                    &s.denoise,
                 );
-                used.scunet = used.scunet.filter(|_| scunet.is_some());
+                used.denoiser = used.denoiser.filter(|_| denoiser.is_some());
             }
             // a model that still cannot be opened: the result without it may be there
             job.gpu_key = key_for(&job.dust_key, &s, &used);
@@ -118,7 +115,7 @@ impl Run<'_> {
         let mut denoised = None;
         if do_denoise {
             let t = Instant::now();
-            let model = scunet.map(|d| d as &mut dyn Denoiser);
+            let model = denoiser.map(|d| d as &mut dyn Denoiser);
             let out = denoise::run_model(img.as_ref().unwrap_or(&original), &s.denoise, model)
                 .map_err(|e| e.to_string())?;
             denoised = Some((out, secs(t)));
@@ -205,10 +202,9 @@ impl Run<'_> {
 #[derive(Default)]
 pub(super) struct GpuModels {
     lama: Option<Option<Lama>>,
-    /// with the precision it was opened for
-    scunet: Option<(bool, Scunet)>,
-    /// precisions SCUNet could not be opened for
-    scunet_failed: Vec<bool>,
+    denoiser: Option<(Model, DenoiseModel)>,
+    /// denoising models that could not be opened
+    denoiser_failed: Vec<Model>,
 }
 
 impl GpuModels {
@@ -222,21 +218,23 @@ impl GpuModels {
         .as_mut()
     }
 
-    fn scunet<'m>(
-        slot: &'m mut Option<(bool, Scunet)>,
-        failed: &mut Vec<bool>,
+    fn denoiser<'m>(
+        slot: &'m mut Option<(Model, DenoiseModel)>,
+        failed: &mut Vec<Model>,
         run: &Run,
-        half: bool,
-    ) -> Option<&'m mut Scunet> {
-        if slot.as_ref().is_some_and(|(h, _)| *h != half) {
+        p: &DenoiseParams,
+    ) -> Option<&'m mut DenoiseModel> {
+        let name = p.method.model_name()?;
+        let model = Model::denoiser(p.method, p.half_precision)?;
+        if slot.as_ref().is_some_and(|(m, _)| *m != model) {
             *slot = None; // free its memory before the other one is opened
         }
-        if slot.is_none() && !failed.contains(&half) {
-            let open = || run.engine.open_scunet(half);
+        if slot.is_none() && !failed.contains(&model) {
+            let open = || run.engine.open_denoiser(model);
             let fallback = "noise is removed with NL-means";
-            match run.open_model("SCUNet", fallback, open, |m| m.provider.to_string()) {
-                Some(m) => *slot = Some((half, m)),
-                None => failed.push(half),
+            match run.open_model(name, fallback, open, |m| m.provider.to_string()) {
+                Some(m) => *slot = Some((model, m)),
+                None => failed.push(model),
             }
         }
         slot.as_mut().map(|(_, m)| m)
