@@ -4,6 +4,9 @@
 //! only, the one that contains it with the most context around it: pasting it from every window
 //! that touches it left straight seams where a window cut through it, and a defect close to a
 //! window border has too little context for a clean fill.
+//! A defect too long for one window is filled piece by piece at full resolution: scaling the crop
+//! down to the model's size would lose the grain. Each piece is filled after the one before it, with
+//! that fill as context, so the pieces join without a seam.
 
 use crate::config::{InpaintMethod, InpaintParams};
 use crate::ports::{Inpainter, PortResult};
@@ -13,39 +16,72 @@ use phr_imaging::telea::inpaint_telea;
 use rayon::prelude::*;
 use serde::Serialize;
 
-pub const VERSION: &str = "5";
+pub const VERSION: &str = "6";
+
+/// Smallest distance from a defect to the border of the window planned around it.
+const MARGIN: usize = 32;
+
+/// Whether a defect is too long for one window of `crop` pixels.
+fn is_long(s: &CompStat, crop: usize) -> bool {
+    s.width.max(s.height) + 2 * MARGIN > crop
+}
+
+/// Start of a window of `size` pixels centred on `centre`, moved inside `0..n`.
+fn window_start(centre: usize, size: usize, n: usize) -> usize {
+    centre.saturating_sub(size / 2).min(n.saturating_sub(size))
+}
+
+/// Pieces of a long defect with bounding box `s`: cells of half a window `(y0, x0, y1, x1)`, each
+/// with the start `(y, x)` of the window around it. A cell has a quarter window of context on
+/// every side that is not cut off by the image border.
+fn plan_pieces(
+    s: &CompStat,
+    w: usize,
+    h: usize,
+    crop: usize,
+) -> Vec<((usize, usize, usize, usize), (usize, usize))> {
+    let cell = crop / 2;
+    let mut pieces = Vec::new();
+    for y in (s.top..s.bottom()).step_by(cell) {
+        for x in (s.left..s.right()).step_by(cell) {
+            let bounds = (y, x, (y + cell).min(s.bottom()), (x + cell).min(s.right()));
+            let start = (
+                window_start(y + cell / 2, crop, h),
+                window_start(x + cell / 2, crop, w),
+            );
+            pieces.push((bounds, start));
+        }
+    }
+    pieces
+}
 
 /// Greedy cover of mask components with windows `(y0, x0, y1, x1)`; each component lies fully
-/// inside one window. Also returns, per component, the index of the window that owns it (the
-/// window it is pasted from): of all windows that contain it fully, the one with the largest
-/// distance from the component to the window border (sides on the image border count as
-/// unlimited), preferring windows of the model's native size on a tie. Index 0 is the background
-/// and unused.
+/// inside one window, except long ones ([`is_long`]), which get none. Also returns, per component,
+/// the index of the window that owns it (the window it is pasted from): of all windows that
+/// contain it fully, the one with the largest distance from the component to the window border
+/// (sides on the image border count as unlimited). Index 0 is the background and unused, long
+/// components have `usize::MAX`.
 pub fn plan_crops(
     stats: &[CompStat],
     w: usize,
     h: usize,
     crop: usize,
 ) -> (Vec<(usize, usize, usize, usize)>, Vec<usize>) {
-    let mut comps: Vec<usize> = (1..stats.len()).collect();
+    let mut comps: Vec<usize> = (1..stats.len())
+        .filter(|&i| !is_long(&stats[i], crop))
+        .collect();
     comps.sort_by_key(|&i| (stats[i].top, stats[i].left));
     let mut done = vec![false; stats.len()];
     let mut owner = vec![usize::MAX; stats.len()];
-    let margin = 32;
     let mut windows = Vec::new();
     for &i in &comps {
         if done[i] {
             continue;
         }
         let s = stats[i];
-        let size_y = crop.max((s.height + 2 * margin).div_ceil(8) * 8);
-        let size_x = crop.max((s.width + 2 * margin).div_ceil(8) * 8);
-        let (cy, cx) = (s.top + s.height / 2, s.left + s.width / 2);
-        let y0 = (cy as isize - (size_y / 2) as isize).clamp(0, h.saturating_sub(size_y) as isize)
-            as usize;
-        let x0 = (cx as isize - (size_x / 2) as isize).clamp(0, w.saturating_sub(size_x) as isize)
-            as usize;
-        let (y1, x1) = ((y0 + size_y).min(h), (x0 + size_x).min(w));
+        let y0 = window_start(s.top + s.height / 2, crop, h);
+        let x0 = window_start(s.left + s.width / 2, crop, w);
+        let (y1, x1) = ((y0 + crop).min(h), (x0 + crop).min(w));
         windows.push((y0, x0, y1, x1));
         let wi = windows.len() - 1;
         for &j in &comps {
@@ -76,8 +112,7 @@ pub fn plan_crops(
                         .min(side(t.top - y0, y0 == 0))
                         .min(side(x1 - t.right(), x1 == w))
                         .min(side(y1 - t.bottom(), y1 == h));
-                    let native = x1 - x0 == crop && y1 - y0 == crop;
-                    ((context, native, std::cmp::Reverse(wi)), wi)
+                    ((context, std::cmp::Reverse(wi)), wi)
                 })
             })
             .max()
@@ -109,6 +144,39 @@ pub struct InpaintMetrics {
     pub lama_spots: usize,
     pub lama_crops: usize,
     pub method: &'static str,
+}
+
+/// Run the model and check that every image comes back in its size.
+fn run_model(
+    model: &mut dyn Inpainter,
+    crops: &[Rgb32],
+    masks: &[Mask],
+    batch: usize,
+) -> PortResult<Vec<Rgb32>> {
+    let filled = model.inpaint(crops, masks, batch)?;
+    if !filled
+        .iter()
+        .map(Rgb32::dims)
+        .eq(crops.iter().map(Rgb32::dims))
+    {
+        return Err("the inpainting model returned images of the wrong number or size".into());
+    }
+    Ok(filled)
+}
+
+/// Copy pixel `from` of a model result to pixel `to`.
+fn paste(
+    out: &mut Rgb32,
+    to: (usize, usize),
+    filled: &Rgb32,
+    from: (usize, usize),
+) -> PortResult<()> {
+    let px = filled.px(from.0, from.1);
+    if !px.iter().all(|v| v.is_finite()) {
+        return Err("the inpainting model returned invalid values".into());
+    }
+    out.set_px(to.0, to.1, px);
+    Ok(())
 }
 
 /// Fill the defects in `mask` (same size as `img`). Without a model all are filled with Telea,
@@ -177,32 +245,55 @@ pub fn inpaint(
                     (img.crop(x0, y0, cw, ch), mask.crop(x0, y0, cw, ch))
                 })
                 .unzip();
-            let filled = model.inpaint(&crops, &masks, batch)?;
-            if !filled
-                .iter()
-                .map(Rgb32::dims)
-                .eq(crops.iter().map(Rgb32::dims))
-            {
-                return Err(
-                    "the inpainting model returned images of the wrong number or size".into(),
-                );
-            }
+            let filled = run_model(model, &crops, &masks, batch)?;
             // only the defects a window owns are pasted back
             for (i, (&(y0, x0, y1, x1), f)) in windows.iter().zip(&filled).enumerate() {
                 for y in y0..y1 {
                     for x in x0..x1 {
                         if owner[big_cc.labels.get(x, y) as usize] == bi * batch + i {
-                            let px = f.px(x - x0, y - y0);
-                            if !px.iter().all(|v| v.is_finite()) {
-                                return Err("the inpainting model returned invalid values".into());
-                            }
-                            out.set_px(x, y, px);
+                            paste(&mut out, (x, y), f, (x - x0, y - y0))?;
                         }
                     }
                 }
             }
         }
         crops_n = windows.len();
+        // still to fill: the long defects, and the specks, which must not serve as context
+        let is_open = |l: u32, small: bool| small || (l > 0 && owner[l as usize] == usize::MAX);
+        let mut open = Mask::from_vec(
+            w,
+            h,
+            big_cc
+                .labels
+                .as_slice()
+                .par_iter()
+                .zip(small_mask.as_slice())
+                .map(|(&l, &small)| is_open(l, small))
+                .collect(),
+        )
+        .expect("size");
+        for (i, s) in big_cc.stats.iter().enumerate().skip(1) {
+            if owner[i] != usize::MAX {
+                continue;
+            }
+            for ((y0, x0, y1, x1), (wy, wx)) in plan_pieces(s, w, h, p.crop_px) {
+                let piece: Vec<(usize, usize)> = (y0..y1)
+                    .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                    .filter(|&(x, y)| big_cc.labels.get(x, y) as usize == i)
+                    .collect();
+                if piece.is_empty() {
+                    continue;
+                }
+                let (cw, ch) = (p.crop_px.min(w), p.crop_px.min(h));
+                let (crop, hole) = (out.crop(wx, wy, cw, ch), open.crop(wx, wy, cw, ch));
+                let filled = run_model(model, &[crop], &[hole], 1)?;
+                for (x, y) in piece {
+                    paste(&mut out, (x, y), &filled[0], (x - wx, y - wy))?;
+                    open.set(x, y, false);
+                }
+                crops_n += 1;
+            }
+        }
     }
     // after the large defects: Telea fills from the pixels around a speck, which must be clean
     if small_mask.any() {
@@ -467,5 +558,89 @@ mod tests {
         };
         assert!(inpaint(&img, &m, &with(InpaintMethod::Lama), None).is_err());
         assert!(inpaint(&img, &m, &with(InpaintMethod::Auto), None).is_ok());
+    }
+    /// Fills with the mean of the known pixels of the crop; records crop sizes and hole areas.
+    struct MeanOfKnown(Vec<((usize, usize), usize)>);
+    impl Inpainter for MeanOfKnown {
+        fn inpaint(
+            &mut self,
+            crops: &[Rgb32],
+            masks: &[Mask],
+            _batch_size: usize,
+        ) -> PortResult<Vec<Rgb32>> {
+            Ok(crops
+                .iter()
+                .zip(masks)
+                .map(|(c, m)| {
+                    let hole = m.as_slice().iter().filter(|&&b| b).count();
+                    self.0.push((c.dims(), hole));
+                    let known: Vec<f32> = (0..c.height())
+                        .flat_map(|y| (0..c.width()).map(move |x| (x, y)))
+                        .filter(|&(x, y)| !m.get(x, y))
+                        .map(|(x, y)| c.px(x, y)[0])
+                        .collect();
+                    let v = known.iter().sum::<f32>() / known.len() as f32;
+                    Rgb32::from_fn(c.width(), c.height(), |_, _| [v; 3])
+                })
+                .collect())
+        }
+        fn fingerprint(&self) -> String {
+            "mean-of-known".into()
+        }
+    }
+
+    #[test]
+    fn a_long_defect_is_filled_completely_at_full_resolution() {
+        // an L of 1200 x 900 px that starts at the image corner, black on grey
+        let mut m = Mask::new(2000, 1500);
+        for x in 0..1200 {
+            for y in 0..8 {
+                m.set(x, y, true);
+            }
+        }
+        for y in 0..900 {
+            for x in 0..8 {
+                m.set(x, y, true);
+            }
+        }
+        let img = Rgb32::from_fn(2000, 1500, |x, y| [if m.get(x, y) { 0.0 } else { 0.5 }; 3]);
+        let mut model = MeanOfKnown(vec![]);
+        let p = InpaintParams::default();
+        let (out, metrics) = inpaint(&img, &m, &p, Some(&mut model)).unwrap();
+        // no window is larger than the model's input, and the empty cells of the box are skipped
+        assert!(
+            model.0.iter().all(|&(d, _)| d == (512, 512)),
+            "{:?}",
+            model.0
+        );
+        assert_eq!(metrics.lama_crops, 5 + 3);
+        assert_eq!(metrics.lama_spots, 1);
+        // the second piece (x 256..512) is centred in its window (x 128..640) and sees the first
+        // one as known: only x 256..640 is still a hole
+        assert_eq!(model.0[1].1, (640 - 256) * 8);
+        // black anywhere: a pixel left out, or the defect itself used as context
+        for y in 0..1500 {
+            for x in 0..2000 {
+                assert!((out.px(x, y)[0] - 0.5).abs() < 1e-3, "x {x}, y {y}");
+            }
+        }
+    }
+    #[test]
+    fn a_speck_beside_a_long_defect_is_no_context_for_it() {
+        // the speck is filled after the model ran, so it is still dark then
+        let mut m = Mask::new(1200, 600);
+        for x in 100..900 {
+            for y in 300..308 {
+                m.set(x, y, true);
+            }
+        }
+        for (x, y) in [(200, 320), (201, 320), (200, 321), (201, 321)] {
+            m.set(x, y, true);
+        }
+        let img = Rgb32::from_fn(1200, 600, |x, y| [if m.get(x, y) { 0.0 } else { 0.5 }; 3]);
+        let p = InpaintParams::default();
+        let (out, metrics) = inpaint(&img, &m, &p, Some(&mut MeanOfKnown(vec![]))).unwrap();
+        assert_eq!((metrics.telea_spots, metrics.lama_spots), (1, 1));
+        assert_eq!(out.px(150, 304), [0.5; 3]);
     }
 }
