@@ -123,7 +123,8 @@ Another config is chosen with `-c <file>` or, for the tasks too, the variable `P
 
 Each step is described at the top of its module in
 [crates/phr-core/src/steps](crates/phr-core/src/steps). `mise run test` and `mise run lint` check a
-change. How to measure what it does to pictures is in [AGENTS.md](AGENTS.md).
+change. How to measure what it does to pictures is in [AGENTS.md](AGENTS.md). Open work is in
+[TODO.md](TODO.md).
 
 ## License
 
