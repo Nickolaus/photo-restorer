@@ -1,0 +1,15 @@
+# Third-party licenses
+
+photo-restorer itself: see `LICENSE` in the folder above.
+
+| Part | License | Source |
+|---|---|---|
+| LaMa model, converted to ONNX by Carve | Apache-2.0, `lama.txt` | https://github.com/advimman/lama, https://huggingface.co/Carve/LaMa-ONNX |
+| SCUNet model, converted to ONNX here, also in half precision | Apache-2.0, `scunet.txt` | https://github.com/cszn/SCUNet |
+| YuNet model, changed here to accept any picture size | MIT, `yunet.txt` | https://github.com/opencv/opencv_zoo |
+| Alignment of faces follows facexlib | MIT, `facexlib.txt` | https://github.com/xinntao/facexlib |
+| Several image operations follow OpenCV | Apache-2.0, `opencv.txt` | https://github.com/opencv/opencv |
+
+Not included anywhere, each with its own license: ONNX Runtime and the NVIDIA libraries, which
+`phr runtime download` gets from their publishers, ExifTool, and the CodeFormer model, whose license
+forbids commercial use.

@@ -19,4 +19,5 @@ mise run sample 20                             # restores 20 of them: see output
 [LICENSE](LICENSE): MIT-style rights, commercial use included, for everyone except AI companies that
 restrict research or access in the ways the license describes. This makes the project
 source-available, not open source as the OSI defines it. Models and GPU libraries used by the
-application are not part of this repository and keep their own licenses.
+application are not part of this repository and keep their own licenses, see
+[licenses/](licenses/README.md).
