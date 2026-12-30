@@ -32,6 +32,9 @@ every tuned value on other boxes and scanners before trusting it.
 5. **Blend weakly filled bands of the gray balance with their neighbours** instead of only weakening
    them.
 6. **Soften the hard limits for dark scenes** in the scene key.
+7. **Correct fading by the loss of dye.** Compare the method of
+   [Faded Balancer](https://github.com/fabiocolor/Faded-Balancer-OFX) (MIT, works in optical density)
+   with the current gray balance. Risk: real warm light turns neutral.
 
 ## Dust
 
@@ -41,23 +44,28 @@ colorization of the result, invisible watermarks; they invent content or alter p
 1. **Missed dust.** Many small specks and fibres stay, most of them because of `texture_ratio`, others
    because they are no candidate at all. A lower `texture_ratio` finds more, but also far more false
    spots on overexposed slides. Label those spots first, then decide.
-2. **Learned filter, only if item 1 is not enough.** A small network of our own that looks at each
-   candidate and can only reject it.
+2. **Try finished detectors** on labelled slides, for the mask only; the repair stays ours.
+   - [magholmes/film-dust](https://github.com/magholmes/film-dust) (MIT, handles dark specks on slides).
+     It judges very large scans on a reduced copy, so check fine specks.
+   - The model of [NegPy PR 1798](https://github.com/marcinz606/NegPy/pull/1798) (license of the weights
+     unclear).
+   - [gradusnikov/film-dust](https://github.com/gradusnikov/film-dust) (MIT, made for negatives).
+
+   Rejected: Bringing Old Photos Back to Life (hardly finds film dust), Spotless-Film (all rights
+   reserved). Adopt a detector only if it masks no known picture detail.
+3. **Learned filter, only if items 1 and 2 are not enough.** A small network of our own that looks at
+   each candidate and can only reject it.
    - Infrared cleaning in the scanner leaves striped patches and dark crescents beside removed specks.
      Public dust data does not contain them.
-   - Try first: [film-dust](https://github.com/gradusnikov/film-dust) (MIT, made for negatives) and the
-     model of [NegPy PR 1798](https://github.com/marcinz606/NegPy/pull/1798) (license of the weights
-     unclear). Rejected: Bringing Old Photos Back to Life (hardly finds film dust), Spotless-Film (all
-     rights reserved).
    - Training data: cut out confirmed defects, multiply them onto clean areas, add look-alikes (twigs,
      seams, lettering, bright grain), and split training and test by slide. The datasets of
      [FilmDamageSimulator](https://github.com/daniela997/FilmDamageSimulator) add shapes and an outside
      test; check their license first.
    - Adopt it only if it masks no known picture detail on slides not used for training.
-3. **Manual mask correction:** an optional mask per slide that adds or removes spots.
-4. **Provenance:** write the changes and the models used into the XMP of the results (IPTC
+4. **Manual mask correction:** an optional mask per slide that adds or removes spots.
+5. **Provenance:** write the changes and the models used into the XMP of the results (IPTC
    `DigitalSourceType`).
-5. **Compare with Topaz Dust & Scratch** on a few slides, on the own PC. Needs a license.
+6. **Compare with Topaz Dust & Scratch** on a few slides, on the own PC. Needs a license.
 
 ## Grain and repairs
 
@@ -110,6 +118,19 @@ backgrounds after a color change.
   together with ONNX Runtime (see AGENTS.md); rc.14 needs an explicit `Environment`.
 - **AMD graphics cards:** not supported. MIGraphX is the candidate, untested.
 - **Dependencies:** a cargo-deny task.
+
+## Checked and not planned
+
+Judged from papers and project pages, not tested:
+
+- **[NAFNet](https://github.com/megvii-research/NAFNet)** (deblurring): its motion blur data is made from
+  video frames, not film.
+- **[FBCNN](https://github.com/jiaxi-jiang/FBCNN)** (JPEG damage): only useful if a scan shows visible
+  blocks.
+- **[HVI-CIDNet](https://github.com/Fediory/HVI-CIDNet)** (dark photos): trained on digital photos.
+- **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)** (repair): its weights have non-commercial
+  terms, and LaMa already does this job.
+- **[SAM 2](https://github.com/facebookresearch/sam2)** (masks): needs a click for every defect.
 
 ## Upscaling (lowest priority)
 
