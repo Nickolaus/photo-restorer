@@ -40,6 +40,7 @@ edge_ratio = 1.5                   # flatness: lower = never touch edges, outlin
 max_edge_width_ratio = 2.0         # sharpness: reject candidates with edges this much softer than the image's sharpest specks (0 = off)
 edge_width_fallback_px = 6.5       # sharpness limit for images with too few specks to compare (dark scenes; 0 = off)
 max_edge_width_px = 0.0            # sharpness limit for every image, if the scanner's sharpness is known (0 = off; try 4.4)
+max_line_width_px = 0.0            # widest core of a long marking: fibres and scratches are thin, seams and creases wider (0 = off; try 5.5)
 dilate_px = 2.0
 max_coverage = 0.02                # warn above 2 % masked area
 max_spots = 300                    # warn above this many spots (usually grain of an overexposed slide)

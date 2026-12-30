@@ -241,6 +241,9 @@ pub struct DustParams {
     /// the sharpness of the scanner is known: in one labelled batch dust mostly measured 5-10 px
     /// (= 2.2-4.4 here), picture taken for dust 10-14 px
     pub max_edge_width_px: RefPx,
+    /// widest core of a long marking (0 = off). Fibres and scratches are thin; seams, creases,
+    /// printed lines and gaps between objects are wider
+    pub max_line_width_px: RefPx,
     pub dilate_px: RefPx,
     /// warn if more than this share of the image is masked
     pub max_coverage: f64,
@@ -273,6 +276,7 @@ impl Default for DustParams {
             max_edge_width_ratio: 2.0,
             edge_width_fallback_px: RefPx(6.5),
             max_edge_width_px: RefPx(0.0),
+            max_line_width_px: RefPx(0.0),
             dilate_px: RefPx(2.0),
             max_coverage: 0.02,
             max_spots: 300,

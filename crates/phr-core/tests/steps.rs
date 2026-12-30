@@ -445,6 +445,74 @@ fn the_slide_frame_edge_is_not_dust() {
     assert!(m.get(451, 280), "hair along a face box edge: {metrics:?}");
 }
 
+/// Fibres, a seam and a hairline, all 300 px long, and a round speck.
+fn lines_and_specks() -> Rgb32 {
+    let mut img = grainy_grey(1200, 800, 0.6, 12);
+    let mut mul = |x: usize, y: usize, f: f32| {
+        let p = img.px(x, y);
+        img.set_px(x, y, p.map(|v| v * f));
+    };
+    for i in 0..300 {
+        (0..5).for_each(|k| mul(100 + k, 200 + i, 0.4)); // fibre, a little under the limit
+        (0..3).for_each(|k| mul(200 + k, 200 + i, 0.4)); // fibre with a clump
+        (0..4).for_each(|k| mul(300 + i + k, 200 + i, 0.4)); // diagonal fibre
+        (0..11).for_each(|k| mul(800 + k, 200 + i, 0.4)); // seam
+        // hairline between bright halos, as scanner sharpening leaves it
+        (0..7).for_each(|k| mul(900 + k, 200 + i, if k == 3 { 0.7 } else { 1.12 }));
+    }
+    disc(&mut img, 201, 350, 6, 0.4);
+    disc(&mut img, 1000, 300, 6, 0.4); // a speck as wide as the seam
+    img
+}
+
+#[test]
+fn a_long_marking_with_a_wide_core_is_not_dust() {
+    let img = lines_and_specks();
+    let at = [
+        (101, 300),
+        (201, 250),
+        (401, 300),
+        (903, 300),
+        (1000, 300),
+        (805, 300),
+    ];
+    // the same limit of 6 px in the image at two scales
+    for (long_edge, limit) in [(1200.0, 6.0), (600.0, 3.0)] {
+        let p = |max_line_width_px| DustParams {
+            reference_long_edge: long_edge,
+            max_line_width_px: phr_core::units::RefPx(max_line_width_px),
+            ..Default::default()
+        };
+        let found = |m: &Mask| at.map(|(x, y)| m.get(x, y));
+        let (off, metrics, _) = dust::detect(&img, &p(0.0), None);
+        assert_eq!(found(&off), [true; 6], "{long_edge}: {metrics:?}");
+        let (on, metrics, _) = dust::detect(&img, &p(limit), None);
+        let all_but_the_seam = [true, true, true, true, true, false];
+        assert_eq!(found(&on), all_but_the_seam, "{long_edge}: {metrics:?}");
+    }
+}
+
+#[test]
+fn a_rejected_line_still_counts_for_the_sharpness_reference() {
+    // just enough candidates for a reference, but not without the seam
+    let mut img = grainy_grey(1200, 800, 0.6, 12);
+    for y in 200..400 {
+        for x in 800..811 {
+            let p = img.px(x, y);
+            img.set_px(x, y, p.map(|v| v * 0.4));
+        }
+    }
+    (0..9).for_each(|k| disc(&mut img, 60 + 70 * k, 600, 3, 0.4));
+    let p = DustParams {
+        reference_long_edge: 1200.0,
+        max_line_width_px: phr_core::units::RefPx(6.0),
+        ..Default::default()
+    };
+    let (m, metrics, _) = dust::detect(&img, &p, None);
+    assert!(!m.get(805, 300), "{metrics:?}");
+    assert!(!metrics.edge_width_fallback, "{metrics:?}");
+}
+
 #[test]
 fn the_fixed_sharpness_limit_works_without_the_relative_one() {
     let (img, sharp, soft) = sharp_and_soft();

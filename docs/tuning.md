@@ -30,6 +30,7 @@ The review sheet shows in red what is replaced.
 |---|---|
 | details are red: lettering, stars, reflections in eyes | raise `texture_ratio`; lower `edge_ratio` or `max_neighbour_frac` |
 | soft details are red: blurred twigs, blossoms, ground | lower `max_edge_width_ratio` (1.7), or set `max_edge_width_px` (4.4) for a sharp scanner |
+| seams, creases or printed lines are red | set `max_line_width_px` (5.5); raise it if thick hairs stay |
 | grain of an overexposed slide is red | raise `min_contrast_white` (0.14) |
 | clear dust stays on smooth areas | lower `k_sigma_dark` or `texture_ratio` |
 | large specks stay | raise `max_spot_px` |

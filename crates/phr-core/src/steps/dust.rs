@@ -23,8 +23,10 @@
 //!  8. are not the edge of the slide frame: a strip along the image border,
 //!  9. on a burnt-out background, contrast much more (min_contrast_white): clipping hides most of
 //!     the grain there, so the few grains left look isolated.
+//! 10. are thin where they are long (max_line_width_px): fibres and scratches are, while seams,
+//!     creases, printed lines and gaps between objects are wider.
 //!
-//! Candidates that only fail 8, 9 or the red shift still count for the sharpness reference: sharp
+//! Candidates that only fail 8, 9, 10 or the red shift still count for the sharpness reference: sharp
 //! grain must not loosen the limit for soft content by leaving.
 //!
 //! Two scales (max_spot_px/3 and max_spot_px) are combined, so small specks are judged in a
@@ -43,7 +45,7 @@ use phr_imaging::stats::{median, percentiles};
 use rayon::prelude::*;
 use serde::Serialize;
 
-pub const VERSION: &str = "12";
+pub const VERSION: &str = "13";
 
 /// Thresholds for one detection pass (normal or the strict one used inside faces).
 #[derive(Clone, Debug)]
@@ -60,10 +62,14 @@ struct Criteria {
     edge_ratio: f64,
     /// measure the edge width of candidates (some sharpness limit is on)
     edge_widths: bool,
+    /// widest core of a long candidate (0 = off), and the length from which it is long
+    max_line_width: Px,
+    line_length: Px,
+    line_cell: Px,
 }
 
 impl Criteria {
-    fn from(p: &DustParams) -> Self {
+    fn from(p: &DustParams, scale: Scale) -> Self {
         Self {
             polarity: p.polarity,
             k_sigma_dark: p.k_sigma_dark,
@@ -76,6 +82,9 @@ impl Criteria {
             max_red_shift: p.max_red_shift,
             edge_ratio: p.edge_ratio,
             edge_widths: p.max_edge_width_ratio > 0.0 || p.max_edge_width_px.0 > 0.0,
+            max_line_width: p.max_line_width_px.at(scale),
+            line_length: LINE_LENGTH.at(scale),
+            line_cell: LINE_CELL.at(scale),
         }
     }
     /// Inside protected regions (faces): 2x isolation, 0.5x edge tolerance, 1.5x thresholds.
@@ -118,6 +127,10 @@ const MIN_SHARPNESS_SAMPLES: usize = 20;
 const FRAME_TOUCH_PX: usize = 2;
 /// ... and is at least this many times longer along it than across.
 const FRAME_STRIP_RATIO: usize = 4;
+/// Length from which a candidate is a line (max_line_width_px). Shorter ones may be round specks.
+const LINE_LENGTH: RefPx = RefPx(50.0);
+/// The core width of a line is measured once per cell of this size.
+const LINE_CELL: RefPx = RefPx(10.5);
 /// Mean luminance around a candidate from which the background counts as bright (max_red_shift) ...
 const BRIGHT_BACKGROUND: f64 = 0.5;
 /// ... and as burnt out (min_contrast_white).
@@ -188,6 +201,75 @@ fn edge_width(yf: &Gray32, x0: usize, y0: usize, own: &Mask, contrast: f64) -> f
     } else {
         contrast / g
     }
+}
+
+/// Core width (pixels) of a long candidate: the 80th percentile, along its length, of the widest
+/// place in each cell of `cell` pixels. The core is where the smoothed contrast `d` (width `w`) is
+/// more than half its peak.
+fn line_width(d: &[f32], w: usize, x0: usize, y0: usize, own: &Mask, cell: Px) -> f64 {
+    let cell = py_round(cell.0).max(4) as usize;
+    let (ww, wh) = own.dims();
+    let h = d.len() / w;
+    // 5 x 5 mean: single grains must not cut the core into pieces
+    let mut smooth = vec![0f32; ww * wh];
+    let mut inside = Vec::new();
+    for y in 0..wh {
+        for x in 0..ww {
+            if !own.get(x, y) {
+                continue;
+            }
+            let (gx, gy) = (x0 + x, y0 + y);
+            let (xs, ys) = (
+                gx.saturating_sub(2)..(gx + 3).min(w),
+                gy.saturating_sub(2)..(gy + 3).min(h),
+            );
+            let n = (xs.len() * ys.len()) as f32;
+            let v = ys.map(|j| d[j * w + xs.start..j * w + xs.end].iter().sum::<f32>());
+            smooth[y * ww + x] = v.sum::<f32>() / n;
+            inside.push(smooth[y * ww + x]);
+        }
+    }
+    let half = 0.5 * percentiles(&inside, &[97.0])[0] as f32;
+    if half <= 0.0 {
+        // a hairline with a bright halo (scanner sharpening): the mean hides it, so it is thin
+        return 0.0;
+    }
+    // chamfer distance (3-4) to the nearest pixel outside the core
+    let far = i32::MAX / 2;
+    let mut dist: Vec<i32> = smooth
+        .iter()
+        .map(|&v| if v > half { far } else { 0 })
+        .collect();
+    let at = |dist: &[i32], x: isize, y: isize| {
+        let outside = x < 0 || y < 0 || x >= ww as isize || y >= wh as isize;
+        if outside {
+            0
+        } else {
+            dist[y as usize * ww + x as usize]
+        }
+    };
+    let mut relax = |k: usize, sign: isize| {
+        let (x, y) = ((k % ww) as isize, (k / ww) as isize);
+        let near = [(-1, 0, 3), (0, -1, 3), (-1, -1, 4), (1, -1, 4)]
+            .map(|(dx, dy, c)| at(&dist, x + sign * dx, y + sign * dy) + c);
+        dist[k] = near.into_iter().fold(dist[k], i32::min);
+    };
+    (0..ww * wh).for_each(|k| relax(k, 1));
+    (0..ww * wh).rev().for_each(|k| relax(k, -1));
+    let mut widths = Vec::new();
+    for cy in (0..wh).step_by(cell) {
+        for cx in (0..ww).step_by(cell) {
+            let widest = (cy..(cy + cell).min(wh))
+                .flat_map(|y| (cx..(cx + cell).min(ww)).map(move |x| y * ww + x))
+                .map(|k| dist[k])
+                .max()
+                .unwrap_or(0);
+            if widest > 0 {
+                widths.push(2.0 * widest as f32 / 3.0 - 1.0);
+            }
+        }
+    }
+    percentiles(&widths, &[80.0])[0]
 }
 
 /// Remove candidates with edges wider than `limit` from `mask`; returns how many.
@@ -348,7 +430,7 @@ fn detect_scale(
                 let mut ok = pk > cr.texture_ratio * quiet.max(sigma as f64)
                     && bg_range < cr.edge_ratio * pk
                     && neighbours < cr.max_neighbour_frac;
-                // rejected by one of the next two rules: still counts for the sharpness reference
+                // rejected by one of the next rules: still counts for the sharpness reference
                 let mut only_reference = around > WHITE_BACKGROUND && pk < cr.min_contrast_white;
                 if ok && pol == Polarity::Dark {
                     // opaque dust darkens towards black: the hue (chromaticity) of the background
@@ -379,6 +461,13 @@ fn detect_scale(
                         ok = shift < cr.max_chroma_shift || cr.max_chroma_shift >= 1.0;
                         only_reference |= red >= cr.max_red_shift && around > BRIGHT_BACKGROUND;
                     }
+                }
+                if ok
+                    && cr.max_line_width.0 > 0.0
+                    && s.width.max(s.height) as f64 >= cr.line_length.0
+                {
+                    only_reference |=
+                        line_width(&d, w, x0, y0, &own0, cr.line_cell) > cr.max_line_width.0;
                 }
                 let width = if ok && cr.edge_widths {
                     edge_width(pl.yf, x0, y0, &own, pk)
@@ -467,7 +556,7 @@ pub fn detect(
         origin: (0, 0),
         full: (w, h),
     };
-    let cr = Criteria::from(p);
+    let cr = Criteria::from(p, scale);
     let mut st = DustStats::default();
     let mut full = Mask::new(w, h);
     let mut sigmas = Vec::new();
