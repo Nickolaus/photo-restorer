@@ -1,20 +1,129 @@
 # photo-restorer
 
-Restoration pipeline for digitized slides and photos, written in Rust: removes dust and scratches,
-trims scan borders, reduces grain and corrects faded colors.
+Restores digitized slides and photos: removes dust, hairs and scratches, trims smeared scan borders,
+reduces grain and corrects faded colors. It keeps the resolution, and with the default settings it
+invents detail only where it fills a defect. The optional face restoration can change how a person
+looks.
 
-The code is being added in small reviewed pull requests. The application works; the guide follows.
-To try it (Windows or Linux, NVIDIA graphics card recommended) with [mise](https://mise.jdx.dev):
+One program, `phr`, does all of it on your own PC. Settings live in one text file, and every picture
+gets a before/after sheet, so you can judge the result and adjust it.
+
+- **Originals are safe.** The input folder is only ever read, and `phr` refuses to put results inside
+  it. Still, keep a backup of scans you cannot replace, and take away your own write permission on
+  the folder if you want to be sure.
+- **Made for large sets.** Finished work is kept: after a stop or a changed setting only what is
+  affected runs again.
+- **Cautious.** Leaving a speck is better than damaging a detail, so some dust will stay.
+
+## Requirements
+
+- Windows or Linux, 64-bit (x86-64).
+- An NVIDIA graphics card is recommended. Without one the models run on the processor, which is much
+  slower: minutes instead of seconds per picture.
+- About 8 GB of disk space, plus the results.
+- To build it: [mise](https://mise.jdx.dev), which installs everything else, and a C compiler (on
+  Windows the Visual Studio Build Tools with the C++ workload).
+
+## Setup
+
+In the folder of this repository:
 
 ```text
-mise trust && mise install
-mise run setup                                 # builds phr, downloads the rest; needs 8 GB
-target/release/phr init --input <your slides>  # writes config.toml; the slides are only ever read
-mise run sample 20                             # restores 20 of them: see output/ and review/
+mise trust && mise install     # Rust, ExifTool, Python, uv
+mise run setup                 # builds phr, downloads the GPU runtime and the models, checks all
+mise run warmup                # optional: a few minutes now instead of at the first run
 ```
 
-`mise run dist` puts the application and its models into `dist/photo-restorer`, to copy to a PC
-without these tools. `START.txt` in there tells how to go on.
+`mise run setup` can be repeated: what is complete is not downloaded again. `phr` is then
+`target/release/phr`.
+
+For a PC without these tools, `mise run dist` puts the application and its models into
+`dist/photo-restorer`. Copy that folder; its `START.txt` tells how to go on.
+
+## Restore a folder
+
+```text
+target/release/phr init --input "D:/Scans/Slides"   # writes config.toml
+mise run sample 20                                  # 20 pictures, spread over the whole set
+```
+
+1. Look at all sheets `review/overview_*.jpg`, and at `review/images/` for single pictures.
+2. Change `config.toml` if something is off. [docs/tuning.md](docs/tuning.md) lists what to change for
+   which problem. Then run the sample again.
+3. `mise run restore` processes everything. Ctrl+C stops it, and the same command goes on later.
+4. `mise run status` lists the pictures with errors or warnings.
+
+| Folder | Content |
+|---|---|
+| `output/` | the results as 16-bit TIFF and JPEG, in the same sub-folders as the originals, with their metadata and, if it is a valid RGB one, their color profile |
+| `review/` | overview sheets, and per picture: before, after, the removed dust in red, a detail at 100 % |
+| `manifest/` | one JSON file per picture: settings, measured values, warnings |
+| `work/` | cache; `phr clean --all` shows its size, with `--yes` it is deleted |
+
+Results are named after the original without its extension. `phr run` therefore refuses a folder that
+holds both `a.jpg` and `a.tif`.
+
+## Or let it watch a folder
+
+For scanning over days or weeks: whatever is dropped into the inbox gets restored.
+
+```text
+target/release/phr init --inbox "D:/Photo-Restore"  # writes config.toml, creates the folders
+mise run watch                                      # until Ctrl+C; `mise run intake` runs once
+```
+
+| Folder | Content |
+|---|---|
+| `01_inbox/` | drop scans here; sub-folders are kept |
+| `02_processing/` | in progress; continued after an interruption |
+| `03_outbox/` | results |
+| `04_review/` | review sheets |
+| `05_originals/` | originals of finished pictures, read-only |
+| `99_failed/` | originals that failed, each with the reason in `<name>.error.txt`; move them back to `01_inbox` to try again |
+
+To try the settings on a sample first, also set `input_dir` in `config.toml` to a folder outside
+`D:/Photo-Restore`, with copies of some scans in the same sub-folders as later in the inbox. `mise run sample 20`
+then works as above, with the same settings. From then on `phr status`, `review` and `clean` show the
+sample; add `--inbox` for the inbox.
+
+Unlike `phr run`, this mode **moves** the originals, so give it copies if they must stay where they
+are. A file is taken when it has not changed for 30 seconds (`stable_seconds`). If a copy can pause
+longer than that, finish it next to the inbox and then move it in.
+
+A different picture with a name that is already used becomes `name_2`. The same picture again gets a
+new result only if the settings have changed or the old result was deleted.
+
+## Commands
+
+`target/release/phr --help` describes all commands and the exit codes, `mise tasks` lists the tasks.
+More arguments are passed on: `mise run restore --only "Box 07/*"`.
+
+Another config is chosen with `-c <file>` or, for the tasks too, the variable `PHR_CONFIG`.
+
+## Limits
+
+- Reads JPEG, PNG and TIFF. Convert raw files to 16-bit TIFF first.
+- Dust is found in the visible picture only. If the scanner has infrared cleaning (Digital ICE, iSRD),
+  use it: it is more reliable, except on Kodachrome and black-and-white film.
+- Dust on strongly textured areas such as foliage, hair or wood is left alone on purpose.
+- The color correction cannot tell every intended color from a cast. Check sunsets, candlelight and
+  dusk on the review sheets.
+- Do not start `phr run` twice for one config, or `phr clean` during a run: nothing prevents it yet.
+
+## Development
+
+| Crate | Content |
+|---|---|
+| `phr-imaging` | image buffers and operations |
+| `phr-core` | settings and the restoration steps, without file access |
+| `phr-io` | reading and writing pictures, metadata |
+| `phr-infer` | ONNX Runtime and the models |
+| `phr-app` | pipeline, cache, review sheets, inbox, downloads |
+| `phr-cli` | the `phr` program |
+
+Each step is described at the top of its module in
+[crates/phr-core/src/steps](crates/phr-core/src/steps). `mise run test` and `mise run lint` check a
+change. How to measure what it does to pictures is in [AGENTS.md](AGENTS.md).
 
 ## License
 
