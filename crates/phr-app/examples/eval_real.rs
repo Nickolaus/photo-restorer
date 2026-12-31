@@ -36,6 +36,9 @@
 //! box = [0.40, 0.55, 0.43, 0.60]   # left, top, right, bottom as fractions of the result
 //! ```
 //!
+//! With `neutral = false` it may be any area to watch, such as a face or a dark room; it is then
+//! left out of the mean chroma of the neutral patches.
+//!
 //! Their mean color in the JPEG result is compared like the other values. The color step chooses
 //! the pixels it takes for neutral itself, so its own values do not show a wrong choice; these do.
 
@@ -126,6 +129,13 @@ struct Patch {
     name: String,
     #[serde(rename = "box")]
     area: [f64; 4],
+    /// white, gray or black in reality; otherwise an area to watch
+    #[serde(default = "yes")]
+    neutral: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Mean L*, a*, b* of the box, rounded to 0.1: finer steps would report every patch after any small
@@ -167,7 +177,8 @@ fn measure(patches: &Patches, jpegs: &BTreeMap<String, PathBuf>, now: &mut Slide
         let (img, _) = phr_io::read_image(jpeg).map_err(|e| e.to_string())?;
         for p in patches {
             for (c, v) in ["L", "a", "b"].iter().zip(mean_lab(&img, p)?) {
-                let key = format!("patch.{}.{c}", p.name);
+                let kind = if p.neutral { "patch" } else { "area" };
+                let key = format!("{kind}.{}.{c}", p.name);
                 if values.insert(key, json!(v)).is_some() {
                     return Err(format!("patches.toml: {slide} {}: given twice", p.name));
                 }
@@ -766,6 +777,7 @@ mod tests {
             slide: slide.into(),
             name: "shirt".into(),
             area,
+            neutral: true,
         };
         let run = |patch: Vec<Patch>| {
             let mut now = slides(json!({"a.jpg": {}}));
@@ -775,6 +787,17 @@ mod tests {
         let now = run(vec![patch("a.jpg", [0.5, 0.0, 1.0, 1.0])]).unwrap();
         assert_eq!(now["a.jpg"]["patch.shirt.L"], json!(100.0));
         assert_eq!(cast(&now), Some([1.0, 0.0, 0.0, 0.0]));
+        let watched = Patch {
+            neutral: false,
+            ..patch("a.jpg", [0.5, 0.0, 1.0, 1.0])
+        };
+        let now = run(vec![watched]).unwrap();
+        assert_eq!(now["a.jpg"]["area.shirt.L"], json!(100.0));
+        assert_eq!(
+            cast(&now),
+            None,
+            "a watched area says nothing about the cast"
+        );
         assert!(run(vec![patch("b.jpg", [0.0, 0.0, 1.0, 1.0])]).is_err());
         assert!(run(vec![patch("a.jpg", [0.5, 0.0, 0.5, 1.0])]).is_err());
         assert!(run(vec![patch("a.jpg", [f64::NAN, 0.0, 1.0, 1.0])]).is_err());
