@@ -2537,6 +2537,7 @@ fn faces_that_do_not_count_change_nothing() {
     let (img, face) = lit_face(false);
     let p = ColorParams {
         max_face_brightness: 0.7,
+        min_face_brightness: 0.0, // a dark face counts there, see below
         ..Default::default()
     };
     let (plain, m_plain, w_plain) = color::correct(&img, &p);
@@ -2575,12 +2576,13 @@ fn faces_that_do_not_count_change_nothing() {
 }
 
 #[test]
-fn faces_are_only_looked_for_when_the_slide_is_brightened() {
+fn faces_are_only_looked_for_when_they_can_matter() {
     let never = |_: &Rgb32| -> Vec<Face> { panic!("not needed") };
     let (dark, _) = lit_face(false);
     for off in [
         ColorParams {
             max_face_brightness: 1.0,
+            min_face_brightness: 0.0,
             ..Default::default()
         },
         ColorParams {
@@ -2590,7 +2592,108 @@ fn faces_are_only_looked_for_when_the_slide_is_brightened() {
     ] {
         color::correct_with_faces(&dark, &off, never);
     }
-    color::correct_with_faces(&photo(1), &ColorParams::default(), never);
+    // a slide that is not brightened cannot make a face too bright
+    let only_limit = ColorParams {
+        min_face_brightness: 0.0,
+        ..Default::default()
+    };
+    color::correct_with_faces(&photo(1), &only_limit, never);
+}
+
+/// A bright scene, which the exposure correction leaves alone, with a face of 200 px in the shade.
+fn shaded_face(brightness: f32) -> (Rgb32, Face) {
+    let (_, face) = lit_face(false);
+    let img = Rgb32::from_fn(1000, 700, |x, y| {
+        let grain = 0.01 * ((x * 7 + y * 13) % 5) as f32;
+        if (400..600).contains(&x) && (200..440).contains(&y) {
+            [brightness + grain; 3]
+        } else if y >= 600 {
+            [x as f32 / 999.0; 3] // from black to white
+        } else {
+            [0.45 + 0.3 * (x as f32 / 1000.0) + grain; 3]
+        }
+    });
+    (img, face)
+}
+
+#[test]
+fn a_face_that_stays_dark_brightens_the_picture() {
+    let p = ColorParams {
+        shadow_lift: 0.0, // measured after the exposure: would hide its effect
+        ..Default::default()
+    };
+    let gray = |i: &Rgb32, x, y| i.px(x, y)[1];
+    // (brightness in the scan, does the limit in stops stop it?)
+    for (brightness, capped) in [(0.30, false), (0.12, true)] {
+        let (img, face) = shaded_face(brightness);
+        let (plain, m_plain, _) = color::correct(&img, &p);
+        assert_eq!((m_plain.exposure.ev, m_plain.exposure.gamma), (0.0, 1.0));
+        assert!(m_plain.exposure.face_lift.is_none());
+        let (out, m, _) = color::correct_with_faces(&img, &p, |_| vec![face.clone()]);
+        let lift = m.exposure.face_lift.clone().expect("lifted");
+        assert!((lift.face_before - gray(&plain, 500, 320) as f64).abs() < 0.03);
+        if capped {
+            assert_eq!(lift.ev, p.max_face_lift_ev);
+            assert!(lift.face_after < p.min_face_brightness, "{lift:?}");
+        } else {
+            assert!(lift.ev > 0.0 && lift.ev < p.max_face_lift_ev, "{lift:?}");
+            assert!((lift.face_after - p.min_face_brightness).abs() < 0.005);
+        }
+        // what the metrics say is in the picture
+        let measured = gray(&out, 500, 320) as f64;
+        assert!((measured - lift.face_after).abs() < 0.03, "{measured}");
+        assert!(m.exposure.median_after > m_plain.exposure.median_after);
+        // black stays black, white stays white, and no tones swap or run full
+        assert!(gray(&out, 0, 650) < 0.005 && gray(&out, 999, 650) > 0.995);
+        for x in 1..1000 {
+            let (a, b) = (gray(&out, x - 1, 650), gray(&out, x, 650));
+            assert!(b >= a - 1e-4, "x {x}: {a} {b}");
+            assert!(gray(&out, x, 650) >= gray(&plain, x, 650) - 1e-4);
+        }
+        assert!(gray(&out, 950, 650) < 0.995, "highlights run full");
+    }
+}
+
+#[test]
+fn a_picture_with_one_bright_enough_face_is_not_lifted() {
+    let p = ColorParams::default();
+    let (mut img, dark) = shaded_face(0.2);
+    for y in 100..300 {
+        for x in 750..950 {
+            img.set_px(x, y, [0.55; 3]);
+        }
+    }
+    let bright = Face {
+        x: 750.0,
+        y: 100.0,
+        h: 200.0,
+        ..dark.clone()
+    };
+    let (plain, m_plain, _) = color::correct(&img, &p);
+    let with = |p: &ColorParams, faces: Vec<Face>| color::correct_with_faces(&img, p, |_| faces);
+    let lifted = |faces: Vec<Face>| {
+        let (out, m, _) = with(&p, faces);
+        assert_eq!(m.exposure == m_plain.exposure, out == plain);
+        out != plain
+    };
+    assert!(lifted(vec![dark.clone()]));
+    assert!(!lifted(vec![dark.clone(), bright.clone()]));
+    assert!(!lifted(vec![bright, dark.clone()]));
+    let doubtful = Face {
+        score: 0.7,
+        ..dark.clone()
+    };
+    let small = Face {
+        w: 30.0,
+        h: 36.0,
+        ..dark.clone()
+    };
+    assert!(!lifted(vec![doubtful, small]), "faces that do not count");
+    let off = ColorParams {
+        min_face_brightness: 0.0,
+        ..p.clone()
+    };
+    assert!(with(&off, vec![dark]).0 == plain, "turned off");
 }
 
 #[test]

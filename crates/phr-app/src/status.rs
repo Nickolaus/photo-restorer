@@ -134,10 +134,7 @@ pub fn format_row(r: &StatusRow) -> String {
         Some(k) if k != "normal" => format!(" ({k}-key)"),
         _ => String::new(),
     };
-    let boost = match at(ex, &["ev"]).as_f64() {
-        Some(ev) if ev != 0.0 => format!(" +{ev:.1}EV"),
-        _ => String::new(),
-    };
+    let boost = crate::review::boosts(ex);
     let expo = format!(
         "{}->{}{boost}{key}",
         v(&at(ex, &["median_before"])),
@@ -230,7 +227,7 @@ mod tests {
     #[test]
     fn rows_tell_what_happened() {
         let t = tempfile::tempdir().unwrap();
-        let exposure = json!({"median_before": 0.1, "median_after": 0.3, "ev": 1.2,
+        let exposure = json!({"median_before": 0.1, "median_after": 0.3, "ev": 1.2, "face_lift": {"ev": 0.6},
                               "scene_key": "low"});
         let a = json!({"id": "a", "source": {"rel": "x/a.jpg"}, "status": "ok", "warnings": [],
             "review_sheet": "s.jpg", "steps": {
@@ -251,7 +248,7 @@ mod tests {
             "x/a.jpg",
             "spots=3",
             "cast a/b 1.5/-2.0 -> 0.1/0.2",
-            "bright 0.1->0.3 +1.2EV (low-key)",
+            "bright 0.1->0.3 +1.2EV face +0.6EV (low-key)",
         ] {
             assert!(line.contains(part), "{part} in {line}");
         }

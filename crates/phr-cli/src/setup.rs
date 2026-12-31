@@ -144,7 +144,7 @@ fn needed(m: Model, steps: &[Steps]) -> bool {
         Model::DrunetFp32 => denoiser(DenoiseMethod::Drunet, false),
         Model::Yunet => {
             any(|s| s.faces.enabled)
-                || any(|s| s.color.limits_faces())
+                || any(|s| s.color.uses_faces())
                 || (any(|s| s.dust.enabled) && any(|s| s.dust.protect_faces))
         }
         Model::CodeFormer => any(|s| s.faces.enabled),
@@ -367,9 +367,13 @@ mod tests {
         assert!(needs(Model::Scunet, other) && !needs(Model::Drunet, other));
         assert!(needs(Model::Drunet, "") && !needs(Model::Scunet, ""));
         let color = "steps = { dust = { enabled = false } }";
-        assert!(needs(Model::Yunet, color), "faces limit the exposure");
-        let neither =
-            "steps = { dust = { enabled = false }, color = { max_face_brightness = 1.0 } }";
+        assert!(needs(Model::Yunet, color), "faces guide the exposure");
+        let neither = "steps = { dust = { enabled = false }, color = { max_face_brightness = 1.0, min_face_brightness = 0.0 } }";
         assert!(!needs(Model::Yunet, neither));
+        let dark = neither.replace("min_face_brightness = 0.0", "min_face_brightness = 0.4");
+        assert!(
+            needs(Model::Yunet, &dark),
+            "a dark face alone is reason enough"
+        );
     }
 }

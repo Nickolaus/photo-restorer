@@ -3,17 +3,13 @@
 Remove an item in the commit that does it. Test slides stay private, here too: see
 [AGENTS.md](AGENTS.md).
 
-Order: exposure by the subject (color, item 1), then the measured run over 100 slides, then the rest.
+Order: the measured run over 100 slides, then the rest.
 Upscaling comes last. The settings were tuned on slides of few boxes from one scanner, so check
 every tuned value on other boxes and scanners before trusting it.
 
 ## Color and exposure (in order)
 
-1. **Expose for the subject, not the whole picture.** A detected face limits the brightening of
-   bright tones (`max_face_brightness`), but a face that stays dark, such as a backlit subject, does
-   not raise it. Limiting the boost by the brightest areas does not work: a lamp or a sunlit
-   background then keeps the whole picture too dark.
-2. **Rest of the color cast.**
+1. **Rest of the color cast.**
    - A large warm area, such as a wall, fills the brightness bands and leaves gray and white clothes
      bluish.
    - `max_cast_shift` stops some corrections early, but a higher value overshoots on others.
@@ -23,16 +19,18 @@ every tuned value on other boxes and scanners before trusting it.
    Tried and not kept: choosing the neutral pixels again in the brightest band too (a pale evening sky
    turned cream), more than two passes (drift to the main color of the picture), starting a band from
    the cast of the brighter one (overshoots), finer bands, a band for near-black.
-3. **Judge grain by what is normal at that darkness.** `shadow_grain_limit` is one fixed value, but
+2. **Judge grain by what is normal at that darkness.** `shadow_grain_limit` is one fixed value, but
    grain depends on film and scan resolution. Limit the grain, not the color noise: in lifted shadows
    the grain grows more.
-4. **Real color of the light against a cast** (candlelight, brick, low sun). Nothing detects the light
+3. **Real color of the light against a cast** (candlelight, brick, low sun). Nothing detects the light
    of a scene, so low sun can become neutral with blue shadows, and a sky that fills the bright bands
    gets paler. Collect real examples first.
-5. **Blend weakly filled bands of the gray balance with their neighbours** instead of only weakening
+4. **Blend weakly filled bands of the gray balance with their neighbours** instead of only weakening
    them.
-6. **Soften the hard limits for dark scenes** in the scene key.
-7. **Correct fading by the loss of dye.** Compare the method of
+5. **Soften the hard limits for dark scenes** in the scene key. Tried and not kept: limiting the
+   exposure boost by the brightest areas (a lamp or a sunlit background then keeps the whole picture
+   too dark).
+6. **Correct fading by the loss of dye.** Compare the method of
    [Faded Balancer](https://github.com/fabiocolor/Faded-Balancer-OFX) (MIT, works in optical density)
    with the current gray balance. Risk: real warm light turns neutral.
 

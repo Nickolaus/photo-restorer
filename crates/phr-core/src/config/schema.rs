@@ -472,6 +472,11 @@ pub struct ColorParams {
     /// tones as bright as a clearly detected face are brightened less if its median brightness (as
     /// displayed) would get above this; dark tones still get brighter; 1 = no limit
     pub max_face_brightness: f64,
+    /// if even the brightest clearly detected face stays darker than this after the exposure
+    /// correction (median, as displayed), the whole picture is brightened further; 0 = off
+    pub min_face_brightness: f64,
+    /// ... by at most this many stops: it brightens grain and haze too
+    pub max_face_lift_ev: f64,
     /// leave intentionally dark (night, stage) / bright (snow) scenes alone; a slide burnt out in
     /// the scan (mostly pure white) is darkened all the same, and a dark scene with mid-tones
     /// (a subject in flash light) still gets the exposure boost
@@ -504,8 +509,18 @@ pub struct ColorParams {
 
 impl ColorParams {
     /// Does the exposure correction look for faces (which needs the face detector)?
+    pub fn uses_faces(&self) -> bool {
+        self.enabled && (self.limits_faces() || self.lifts_faces())
+    }
+
+    /// Can a face hold the exposure correction back?
     pub fn limits_faces(&self) -> bool {
-        self.enabled && self.auto_exposure && self.max_face_brightness < 1.0
+        self.auto_exposure && self.max_face_brightness < 1.0
+    }
+
+    /// Can faces that stay dark add to it?
+    pub fn lifts_faces(&self) -> bool {
+        self.auto_exposure && self.min_face_brightness > 0.0 && self.max_face_lift_ev > 0.0
     }
 }
 
@@ -534,6 +549,8 @@ impl Default for ColorParams {
             exposure_p90_target: 0.72,
             max_exposure_ev: 3.0,
             max_face_brightness: 0.77,
+            min_face_brightness: 0.40,
+            max_face_lift_ev: 1.0,
             exposure_protect_key: true,
             shadow_lift: 0.5,
             shadow_lift_below_ev: 1.5,

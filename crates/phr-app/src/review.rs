@@ -191,6 +191,19 @@ fn fmt(v: Option<&Value>) -> String {
     }
 }
 
+/// The boosts in the exposure metrics, such as ` +1.2EV face +0.6EV`; empty without any.
+pub(crate) fn boosts(exposure: &Value) -> String {
+    let ev = |v: Option<&Value>| v.and_then(Value::as_f64).filter(|&ev| ev != 0.0);
+    let mut text = String::new();
+    if let Some(ev) = ev(exposure.get("ev")) {
+        text += &format!(" +{ev:.1}EV");
+    }
+    if let Some(ev) = ev(exposure.pointer("/face_lift/ev")) {
+        text += &format!(" face +{ev:.1}EV");
+    }
+    text
+}
+
 /// One line of key metrics for the overview sheet; `m` is the manifest.
 pub fn overview_text(id: &str, m: &Value) -> String {
     let spots = fmt(get(m, &["steps", "dust", "metrics", "spots"]));
@@ -204,16 +217,8 @@ pub fn overview_text(id: &str, m: &Value) -> String {
         .and_then(|e| e.get("gamma"))
         .and_then(Value::as_f64)
         .unwrap_or(1.0);
-    let ev = ex
-        .and_then(|e| e.get("ev"))
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    let expo = if gamma != 1.0 || ev != 0.0 {
-        let boost = if ev != 0.0 {
-            format!(" +{ev:.1}EV")
-        } else {
-            String::new()
-        };
+    let boost = ex.map(boosts).unwrap_or_default();
+    let expo = if gamma != 1.0 || !boost.is_empty() {
         format!(
             " | bright {}>{}{boost}",
             fmt(ex.and_then(|e| e.get("median_before"))),
@@ -224,7 +229,7 @@ pub fn overview_text(id: &str, m: &Value) -> String {
     };
     let key = match ex.and_then(|e| e.get("scene_key")).and_then(Value::as_str) {
         Some("overexposed") => " | overexposed".to_string(),
-        Some(k) if k != "normal" && ev == 0.0 => format!(" | {k}-key"),
+        Some(k) if k != "normal" && boost.is_empty() => format!(" | {k}-key"),
         _ => String::new(),
     };
     // the pictures can be from an earlier run
@@ -469,5 +474,14 @@ mod tests {
         assert_eq!(overview_text("x", &m), format!("x | {line}"));
         m["status"] = json!("error");
         assert_eq!(overview_text("x", &m), format!("x | ERROR | {line}"));
+        // brightened only for a dark face: not a scene that was left alone
+        let exposure = json!({"ev": 0.0, "gamma": 1.0, "median_before": 0.1, "median_after": 0.2,
+            "scene_key": "low", "face_lift": {"ev": 0.6}});
+        let m = json!({"steps": {"color": {"metrics": {"exposure": exposure}}}});
+        let text = overview_text("x", &m);
+        assert!(
+            text.contains(" | bright 0.1>0.2 face +0.6EV | warn"),
+            "{text}"
+        );
     }
 }

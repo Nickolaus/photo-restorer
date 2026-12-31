@@ -314,6 +314,7 @@ const SHARES: &[&str] = &[
     "color.exposure_p90_min",
     "color.exposure_p90_target",
     "color.max_face_brightness",
+    "color.min_face_brightness",
     "color.shadow_lift_radius",
     "color.shadow_color_damping",
     "faces.fidelity",
@@ -414,6 +415,7 @@ fn check_steps(s: &Steps) -> Result<(), ConfigError> {
     }
     for (k, ev) in [
         ("color.max_exposure_ev", s.color.max_exposure_ev),
+        ("color.max_face_lift_ev", s.color.max_face_lift_ev),
         ("color.max_shadow_lift_ev", s.color.max_shadow_lift_ev),
     ] {
         if ev > 10.0 {
@@ -536,6 +538,8 @@ steps = { denoise = { noise_full = 0.01 } }
             "[steps.color]\nshadow_grain_limit = 1e-50",
             "[steps.color]\nmax_exposure_ev = 128",
             "[steps.color]\nmax_face_brightness = 1.1",
+            "[steps.color]\nmin_face_brightness = -0.1",
+            "[steps.color]\nmax_face_lift_ev = 128",
             "[steps.faces]\ndetect_max_edge = 0",
             "[steps.color]\nmax_shadow_lift_ev = 128",
             "[steps.color]\nmax_gamma_shift = 1.0",

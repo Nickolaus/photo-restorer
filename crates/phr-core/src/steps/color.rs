@@ -16,7 +16,8 @@
 //!     moves the median brightness towards a target (dull or washed-out slides); intentionally
 //!     dark (night, stage, silhouette) and bright (snow, beach) scenes are left alone. Whichever
 //!     of the two brightens more is used. If a face would get too bright, tones as bright as the
-//!     face are brightened less, dark ones as usual;
+//!     face are brightened less, dark ones as usual. If even the brightest face is still too dark,
+//!     the whole picture gets a further, limited boost;
 //!  4. local shadow lift: shadows (well below middle gray), judged on their surroundings with an
 //!     edge-aware (guided) filter, are brightened in linear light, so detail in shadows opens
 //!     up without halos or a flat look; real black stays black and lifted color is damped;
@@ -40,7 +41,7 @@ use phr_imaging::stats::{median, percentile, percentiles};
 use rayon::prelude::*;
 use serde::Serialize;
 
-pub const VERSION: &str = "29";
+pub const VERSION: &str = "30";
 
 fn analysis_view(img: &Rgb32, margin: f64) -> Rgb32 {
     let small = resize_max(img, 1024);
@@ -223,6 +224,8 @@ pub struct Exposure {
     pub median_after: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub face_limit: Option<FaceLimit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub face_lift: Option<FaceLift>,
 }
 
 /// Bright tones were brightened less, because a face would have become too bright. `ev` and `gamma`
@@ -236,6 +239,17 @@ pub struct FaceLimit {
     /// and with it
     pub face_before: f64,
     pub face_unlimited: f64,
+    pub face_after: f64,
+}
+
+/// The picture was brightened further, after `ev` and `gamma` of the exposure, because even its
+/// brightest face was still too dark.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct FaceLift {
+    /// the further boost in stops
+    pub ev: f64,
+    /// median brightness of the brightest face without and with it
+    pub face_before: f64,
     pub face_after: f64,
 }
 
@@ -255,6 +269,7 @@ pub fn exposure_gamma(y: &[f32], scan_white: f64, p: &ColorParams) -> (f64, Expo
         skipped: None,
         median_after: None,
         face_limit: None,
+        face_lift: None,
     };
     let mut warnings = vec![];
     let (lo, hi, target) = (p.exposure_min, p.exposure_max, p.exposure_target);
@@ -1132,6 +1147,54 @@ fn face_sample(img: &Rgb32, f: &Face) -> Option<Rgb32> {
     })
 }
 
+/// The middle of every sure, large face.
+fn face_samples(img: &Rgb32, faces: &[Face]) -> Vec<Rgb32> {
+    let min_width = FACE_MIN_WIDTH * img.width().max(img.height()) as f32;
+    faces
+        .iter()
+        .filter(|f| f.score >= FACE_MIN_SCORE && f.w >= min_width)
+        .filter_map(|f| face_sample(img, f))
+        .collect()
+}
+
+/// Median brightness of the brightest face after a correction; 0 without faces.
+fn brightest_face(samples: &[Rgb32], apply: &dyn Fn(&mut Rgb32)) -> f64 {
+    let median = |s: &Rgb32| {
+        let mut s = s.clone();
+        apply(&mut s);
+        luma_median(&s)
+    };
+    samples.iter().map(median).fold(0.0, f64::max)
+}
+
+/// The boost that brings the brightest face of the exposed picture up to `min_face_brightness`,
+/// at most `max_face_lift_ev`; `None` if a face is that bright already or there is none. Judged on
+/// the brightest face: a face in the shade beside a well lit one does not count.
+fn lift_to_faces(img: &Rgb32, faces: &[Face], p: &ColorParams) -> Option<(Brighten, FaceLift)> {
+    let samples = face_samples(img, faces);
+    let floor = p.min_face_brightness.min(p.max_face_brightness);
+    let brightest = |ev: f64| brightest_face(&samples, &|s| Brighten::Boost(ev).apply(s));
+    let before = brightest(0.0);
+    if samples.is_empty() || before >= floor {
+        return None;
+    }
+    let (mut lo, mut hi) = (0.0, p.max_face_lift_ev);
+    for _ in 0..12 {
+        let mid = 0.5 * (lo + hi);
+        if brightest(mid) < floor {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let info = FaceLift {
+        ev: round(hi, 2),
+        face_before: round(before, 3),
+        face_after: round(brightest(hi), 3),
+    };
+    (hi > 0.01).then_some((Brighten::Boost(hi), info))
+}
+
 /// The part of `wanted` that keeps every sure, large face at or below `max_face_brightness`;
 /// `None` if all of it does. For a face that is too bright already it is none. Darker tones than
 /// the face still get more (see `Held`).
@@ -1141,21 +1204,8 @@ fn limit_to_faces(
     wanted: Brighten,
     p: &ColorParams,
 ) -> Option<(Held, FaceLimit)> {
-    let min_width = FACE_MIN_WIDTH * img.width().max(img.height()) as f32;
-    let samples: Vec<Rgb32> = faces
-        .iter()
-        .filter(|f| f.score >= FACE_MIN_SCORE && f.w >= min_width)
-        .filter_map(|f| face_sample(img, f))
-        .collect();
-    let brightest_after = |apply: &dyn Fn(&mut Rgb32)| {
-        let median = |s: &Rgb32| {
-            let mut s = s.clone();
-            apply(&mut s);
-            luma_median(&s)
-        };
-        samples.iter().map(median).fold(0.0, f64::max)
-    };
-    let brightest = |b: Brighten| brightest_after(&|s| b.apply(s));
+    let samples = face_samples(img, faces);
+    let brightest = |b: Brighten| brightest_face(&samples, &|s| b.apply(s));
     let face_wanted = brightest(wanted);
     if face_wanted <= p.max_face_brightness {
         return None;
@@ -1178,7 +1228,7 @@ fn limit_to_faces(
         gamma,
         face_before: round(brightest(wanted.part(0.0)), 3),
         face_unlimited: round(face_wanted, 3),
-        face_after: round(brightest_after(&|s| held.apply(s)), 3),
+        face_after: round(brightest_face(&samples, &|s| held.apply(s)), 3),
     };
     Some((held, info))
 }
@@ -1222,9 +1272,9 @@ pub fn correct(img: &Rgb32, p: &ColorParams) -> (Rgb32, ColorMetrics, Vec<String
     correct_with_faces(img, p, |_| Vec::new())
 }
 
-/// Like `correct`, but brightens less if a face would get too bright. `find_faces` is only asked
-/// if the slide is to be brightened. It gets the picture after levels and gray balance, where
-/// more faces are found than in a dark or tinted scan.
+/// Like `correct`, but brightens less if a face would get too bright, and more if all stay too dark.
+/// `find_faces` is only asked if its answer can matter. It gets the picture after levels and gray
+/// balance, where more faces are found than in a dark or tinted scan.
 pub fn correct_with_faces(
     img: &Rgb32,
     p: &ColorParams,
@@ -1360,13 +1410,16 @@ pub fn correct_with_faces(
     };
     warnings.extend(w_change);
     (exposure.ev, exposure.gamma) = change.values();
+    let limits = p.limits_faces() && (use_boost || g_exp < 1.0);
+    let faces = if limits || p.lifts_faces() {
+        find_faces(&out)
+    } else {
+        Vec::new()
+    };
     let mut held = None;
-    if (use_boost || g_exp < 1.0) && p.limits_faces() {
-        let faces = find_faces(&out);
-        if let Some((h, info)) = limit_to_faces(&out, &faces, change, p) {
-            exposure.face_limit = Some(info);
-            held = Some(h);
-        }
+    if limits && let Some((h, info)) = limit_to_faces(&out, &faces, change, p) {
+        exposure.face_limit = Some(info);
+        held = Some(h);
     }
     if let Some(h) = held {
         h.apply(&mut out);
@@ -1374,6 +1427,12 @@ pub fn correct_with_faces(
     } else if use_boost || g_exp != 1.0 {
         change.apply(&mut out);
         change.apply(&mut v2);
+    }
+    if p.lifts_faces()
+        && let Some((lift, info)) = lift_to_faces(&out, &faces, p)
+    {
+        exposure.face_lift = Some(info);
+        lift.apply(&mut out);
     }
 
     // 4. local shadow lift

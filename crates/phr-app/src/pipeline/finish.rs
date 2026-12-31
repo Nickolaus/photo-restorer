@@ -8,7 +8,7 @@ use phr_core::steps::{border, color, faces};
 
 /// Part of this stage's cache key: bump it when a change in this file can change results. The
 /// steps have their own versions.
-pub const VERSION: &str = "3";
+pub const VERSION: &str = "4";
 
 impl Run<'_> {
     /// Fingerprints of the face models, if the step is on and both are usable.
@@ -20,11 +20,11 @@ impl Run<'_> {
         Some([detector, self.fingerprint(Model::CodeFormer)?])
     }
 
-    /// Fingerprint of the face detector, if faces limit the exposure and it is usable.
+    /// Fingerprint of the face detector, if the exposure looks for faces and it is usable.
     pub(super) fn exposure_model(&self, steps: &Steps) -> Option<String> {
         steps
             .color
-            .limits_faces()
+            .uses_faces()
             .then(|| self.fingerprint(Model::Yunet))
             .flatten()
     }
@@ -75,12 +75,12 @@ impl Run<'_> {
         let mut done = self.finish_done(&job, &key);
         let mut face_models = None;
         let mut exposure_detector = None;
-        if !done && (s.faces.enabled || s.color.limits_faces()) {
+        if !done && (s.faces.enabled || s.color.uses_faces()) {
             let detector = self.engine.detector();
             if s.faces.enabled {
                 face_models = detector.clone().zip(self.engine.restorer());
             }
-            exposure_detector = detector.filter(|_| s.color.limits_faces());
+            exposure_detector = detector.filter(|_| s.color.uses_faces());
             // files that still cannot be opened: the result without them may be there
             let restoring = face_models.as_ref().and_then(|_| self.face_models(&s));
             let limiting = exposure_detector
@@ -141,9 +141,10 @@ impl Run<'_> {
             detected.map_err(|e| e.to_string())?;
             img = out;
             let brightened = m.exposure.ev > 0.0 || m.exposure.gamma < 1.0;
-            if s.color.limits_faces() && exposure_detector.is_none() && brightened {
+            let matters = s.color.lifts_faces() || brightened;
+            if s.color.uses_faces() && exposure_detector.is_none() && matters {
                 warn.push(
-                    "the face detector is unavailable: faces may have become too bright".into(),
+                    "the face detector is unavailable: faces may be too bright or dark".into(),
                 );
             }
             let entry = StepEntry::new(&s.color, &m, warn, t);
