@@ -240,6 +240,9 @@ pub struct CycleResult {
     pub outbox: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// a drive is almost full: the images without a result stay in 02_processing
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
@@ -253,6 +256,8 @@ pub struct Intake<'a> {
     pub log: &'a (dyn Fn(String) + Sync),
     /// time between the two looks at a file
     pub recheck: Duration,
+    /// see [`RunOptions::free_space`]
+    pub free_space: &'a (dyn Fn(&Path) -> std::io::Result<u64> + Sync),
 }
 
 /// An inbox this process has locked.
@@ -273,7 +278,7 @@ impl Intake<'_> {
 
     /// Check the inbox every `poll_seconds` until cancelled. A problem with the folders, such as a
     /// network share that is gone for a while, is logged and does not end the service. Only at the
-    /// start it is an error.
+    /// start it is an error. An almost full drive ends the service with an error.
     pub fn watch(&self) -> Result<(), String> {
         let mut open = self.open()?;
         let poll = seconds(self.cfg.raw.inbox.poll_seconds);
@@ -284,7 +289,12 @@ impl Intake<'_> {
         ));
         while !self.cancelled() {
             match self.cycle(&mut open) {
-                Ok(Some(r)) => (self.log)(serde_json::to_string_pretty(&r).unwrap_or_default()),
+                Ok(Some(r)) => {
+                    (self.log)(serde_json::to_string_pretty(&r).unwrap_or_default());
+                    if let Some(why) = r.stopped {
+                        return Err(why);
+                    }
+                }
                 Ok(None) => {}
                 Err(e) => (self.log)(format!("  ERROR   {e}")),
             }
@@ -399,6 +409,7 @@ impl Intake<'_> {
             cancel: self.cancel.clone(),
             log: self.log,
             overview_dir,
+            free_space: self.free_space,
         };
         let summary = run(&open.cfg, self.engine, &items, &opt);
         let mut result = CycleResult {
@@ -410,6 +421,7 @@ impl Intake<'_> {
             seconds: summary.seconds,
             outbox: lay.outbox.display().to_string(),
             interrupted: summary.interrupted,
+            stopped: summary.stopped,
             notes: summary.notes,
         };
         for it in &items {
@@ -727,6 +739,7 @@ mod tests {
             cancel: Arc::default(),
             log: &|_| {},
             recheck: Duration::ZERO,
+            free_space: &crate::pipeline::free_space,
         };
         intake.once().unwrap()
     }
@@ -744,6 +757,25 @@ mod tests {
     fn claim_one(cfg: &Config, lay: &Layout, rel: &str) -> String {
         let it = Item::new(&lay.inbox, lay.inbox.join(rel)).unwrap();
         claim(lay, &inbox_config(cfg).unwrap(), &it).unwrap()
+    }
+
+    #[test]
+    fn a_full_drive_ends_the_service_and_keeps_the_files() {
+        let t = tempfile::tempdir().unwrap();
+        let (cfg, lay) = config(t.path());
+        picture(&lay.inbox.join("a.jpg"), 0.3);
+        let intake = Intake {
+            cfg: &cfg,
+            engine: &Engine::new(&cfg),
+            workers: 1,
+            cancel: Arc::default(),
+            log: &|_| {},
+            recheck: Duration::ZERO,
+            free_space: &|_| Ok(1000),
+        };
+        assert!(intake.watch().unwrap_err().contains("almost full"));
+        assert!(lay.processing.join("a.jpg").is_file());
+        assert_eq!(once(&cfg).processed, 1);
     }
 
     #[test]
@@ -951,6 +983,7 @@ mod tests {
                 cancel: Arc::default(),
                 log: &|_| {},
                 recheck: Duration::ZERO,
+                free_space: &crate::pipeline::free_space,
             };
             assert!(intake.once().is_err());
             assert!(original.exists());
@@ -974,6 +1007,7 @@ mod tests {
             cancel: Arc::default(),
             log: &|_| {},
             recheck: Duration::ZERO,
+            free_space: &crate::pipeline::free_space,
         };
         let mut open = intake.open().unwrap();
         crate::util::tests::link_dir(&scans, &lay.state.join("work"));

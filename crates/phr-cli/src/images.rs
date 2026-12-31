@@ -138,13 +138,14 @@ pub fn run(
         cancel,
         log: &|s| log(s),
         overview_dir: None,
+        free_space: &pipeline::free_space,
     };
     let mut summary = pipeline::run(&cfg, &engine, &items, &opt);
     summary.notes.extend(found.warnings);
     json(&summary);
     Ok(match summary.interrupted {
         true => 130,
-        false => !summary.errors.is_empty() as u8,
+        false => (!summary.errors.is_empty() || summary.stopped.is_some()) as u8,
     })
 }
 
@@ -165,6 +166,7 @@ pub fn watch(config: &Path, once: bool, given_workers: Option<NonZeroUsize>) -> 
         cancel: cancel.clone(),
         log: &|s| log(s),
         recheck: Duration::from_secs(1),
+        free_space: &pipeline::free_space,
     };
     if !once {
         intake.watch()?; // ends with Ctrl+C, as intended
@@ -174,7 +176,7 @@ pub fn watch(config: &Path, once: bool, given_workers: Option<NonZeroUsize>) -> 
     json(&result); // `null` if there was nothing to do
     Ok(match result {
         _ if cancel.load(Ordering::Relaxed) => 130,
-        Some(r) => !(r.failed.is_empty() && r.not_archived.is_empty()) as u8,
+        Some(r) => !(r.failed.is_empty() && r.not_archived.is_empty() && r.stopped.is_none()) as u8,
         None => 0,
     })
 }

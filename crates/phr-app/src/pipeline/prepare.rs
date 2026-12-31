@@ -15,7 +15,8 @@ impl Run<'_> {
         let steps = self.cfg.steps_for(&item.rel).map_err(|e| e.to_string())?;
         let wd = self.cfg.work_dir.join(item.id.as_str());
         outside_input(&wd, self.cfg.input_dir.as_deref()).map_err(|e| e.to_string())?;
-        let sha = self.identify(&item, &wd)?;
+        let mut room = None;
+        let sha = self.identify(&item, &wd, &mut room)?;
         let mut job = Job {
             item,
             steps,
@@ -29,6 +30,7 @@ impl Run<'_> {
             gpu_key: String::new(),
             gpu_cached: false,
             reserved: None,
+            room,
         };
         let cached = self.dust(&mut job, &sha)?;
         if cached {
@@ -46,13 +48,15 @@ impl Run<'_> {
         let done = job.gpu_cached && self.finish_done(&job, &finish_key);
         self.set_unfinished(&job.item, !done);
         if !done {
+            self.reserve_room(&job.item, &mut job.room)?;
             self.load_reserved(&mut job)?;
         }
         self.progress("prepare", &job.item, cached, t);
         Ok(job)
     }
 
-    /// Load the original as soon as there is room for it.
+    /// Load the original as soon as there is room for it in memory. Reserve the disk space first:
+    /// an image that waits for it must not hold memory.
     fn load_reserved(&self, job: &mut Job) -> Result<Arc<Rgb32>, String> {
         if job.reserved.is_none() {
             // reading an unusable file reports the error
@@ -63,7 +67,7 @@ impl Run<'_> {
     }
 
     /// sha256 of the original, remembered by size and modification time, and its backup.
-    fn identify(&self, item: &Item, wd: &Path) -> Result<String, String> {
+    fn identify(&self, item: &Item, wd: &Path, room: &mut Option<Room>) -> Result<String, String> {
         let (bytes, mtime_ns) =
             file_stamp(&item.src).map_err(|e| format!("{}: {e}", item.src.display()))?;
         let meta = wd.join("source.json");
@@ -81,6 +85,9 @@ impl Run<'_> {
             let saved = known.is_some_and(|p| p.backup.as_ref() == Some(&name));
             if !(saved && path.is_file()) {
                 outside_input(&path, self.cfg.input_dir.as_deref()).map_err(|e| e.to_string())?;
+                if !path.is_file() {
+                    self.reserve_room(item, room)?;
+                }
                 backup_original(&item.src, &path, &sha256)
                     .map_err(|e| format!("backup {name}: {e}"))?;
             }
@@ -115,6 +122,7 @@ impl Run<'_> {
         {
             return Ok(true);
         }
+        self.reserve_room(&job.item, &mut job.room)?;
         forget(&meta)?;
         let t = Instant::now();
         let entry = if p.enabled {

@@ -25,6 +25,7 @@ pub mod finish;
 pub mod gpu;
 mod memory;
 pub mod prepare;
+mod space;
 
 use crate::engine::Engine;
 use crate::export::output_collisions;
@@ -40,11 +41,13 @@ use phr_imaging::buffer::{Mask, Rgb32};
 use phr_io::ImageInfo;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub use space::free_space;
+use space::{Room, Space};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 /// One step's record in the stage files and the manifest.
@@ -149,6 +152,9 @@ pub struct Summary {
     pub tool_version: &'static str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// why the run ended early by itself: a drive is almost full
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
@@ -178,6 +184,8 @@ struct Job {
     gpu_cached: bool,
     /// share of the memory for originals, given back when the image is done
     reserved: Option<Reserved>,
+    /// share of the disk space, reserved before the first file is written
+    room: Option<Room>,
 }
 
 impl Job {
@@ -232,6 +240,9 @@ struct Run<'a> {
     providers: Mutex<BTreeMap<String, String>>,
     fingerprints: Mutex<BTreeMap<&'static str, Option<String>>>,
     memory: Memory,
+    space: Space,
+    /// set when a drive is almost full: no further image is started
+    stopped: OnceLock<String>,
     /// number of crops LaMa is opened for: the most any image wants
     lama_batch: usize,
     /// images this run got to, and whether their result is missing or outdated
@@ -246,7 +257,30 @@ impl Run<'_> {
     }
 
     fn cancelled(&self) -> bool {
-        self.opt.cancel.load(Ordering::Relaxed)
+        self.opt.cancel.load(Ordering::Relaxed) || self.stopped.get().is_some()
+    }
+
+    /// Reserve disk space for the files of `item`, unless that is done. The error is the reason to
+    /// stop the run: see [`Self::stage`].
+    fn reserve_room(&self, item: &Item, room: &mut Option<Room>) -> Result<(), String> {
+        if room.is_none() {
+            let reserved = self.space.reserve(item.id.as_str(), self.opt.free_space);
+            // another image may have stopped the run in the meantime
+            if let Some(why) = self.stopped.get() {
+                return Err(why.clone());
+            }
+            match reserved {
+                Ok(reserved) => *room = Some(reserved),
+                Err(why) => {
+                    if self.stopped.set(why.clone()).is_ok() {
+                        self.log(format!("  {why}"));
+                    }
+                    // the reason of the first image that stopped the run
+                    return Err(self.stopped.get().cloned().unwrap_or(why));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn set_unfinished(&self, item: &Item, unfinished: bool) {
@@ -279,6 +313,8 @@ impl Run<'_> {
     ) -> Option<T> {
         let e = match catch_unwind(AssertUnwindSafe(f)) {
             Ok(Ok(v)) => return Some(v),
+            // no error of this image: it is resumed later
+            Ok(Err(e)) if self.stopped.get() == Some(&e) => return None,
             Ok(Err(e)) => e,
             Err(p) => {
                 let msg = p
@@ -446,6 +482,8 @@ pub struct RunOptions<'a> {
     pub log: &'a (dyn Fn(String) + Sync),
     /// overview sheets go here instead of review_dir (inbox mode)
     pub overview_dir: Option<PathBuf>,
+    /// free bytes on the drive of a folder: [`free_space`]
+    pub free_space: &'a (dyn Fn(&Path) -> std::io::Result<u64> + Sync),
 }
 
 /// Images that would overwrite each other's files, with the reason. [`run`] only sees the images it
@@ -490,6 +528,8 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
         providers: Mutex::default(),
         fingerprints: Mutex::default(),
         memory: Memory::default(),
+        space: Space::plan(cfg, items),
+        stopped: OnceLock::new(),
         lama_batch: lama_batch(cfg, items),
         started: Mutex::default(),
         done: AtomicUsize::new(0),
@@ -501,6 +541,10 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
         items.len(),
         engine.device.device
     ));
+    let space_warnings = run.space.warnings(opt.free_space);
+    for w in &space_warnings {
+        run.log(format!("[warn] {w}"));
+    }
 
     let (tx_items, rx_items) = bounded(items.len());
     for it in items {
@@ -527,6 +571,7 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
     let errors = run.errors.into_inner().expect("poisoned");
     let started = run.started.into_inner().expect("poisoned");
     let mut notes = engine.notes();
+    notes.extend(space_warnings);
     let mut with_warnings = Vec::new();
     for it in items {
         let id = it.id.as_str();
@@ -576,6 +621,7 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
         config: cfg.config_path.display().to_string(),
         tool_version: env!("CARGO_PKG_VERSION"),
         interrupted: opt.cancel.load(Ordering::Relaxed),
+        stopped: run.stopped.into_inner(),
         notes,
     };
     if let Err(e) = write_json(&cfg.review_dir.join("last_run.json"), &summary) {

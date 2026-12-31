@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 crossbeam-channel.workspace = true
+fs4 = "1"
 jiff = "0.2"
 phr-core.workspace = true
 phr-imaging.workspace = true

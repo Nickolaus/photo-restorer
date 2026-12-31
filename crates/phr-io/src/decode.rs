@@ -32,7 +32,15 @@ pub fn pixel_count(path: &Path) -> Result<u64> {
         .map_err(|e| IoError::io(path, e))?
         .into_dimensions()
         .map_err(|e| IoError::decode(path, e))?;
-    Ok(w as u64 * h as u64)
+    checked_pixels(w, h).map_err(|e| IoError::decode(path, e))
+}
+
+fn checked_pixels(w: u32, h: u32) -> std::result::Result<u64, String> {
+    let pixels = w as u64 * h as u64;
+    if pixels > MAX_PIXELS {
+        return Err(format!("{w}x{h} is too large"));
+    }
+    Ok(pixels)
 }
 
 pub fn decode_bytes(bytes: &[u8]) -> std::result::Result<(Rgb32, ImageInfo), String> {
@@ -42,9 +50,7 @@ pub fn decode_bytes(bytes: &[u8]) -> std::result::Result<(Rgb32, ImageInfo), Str
     reader.no_limits();
     let mut dec = reader.into_decoder().map_err(|e| e.to_string())?;
     let (w, h) = dec.dimensions();
-    if w as u64 * h as u64 > MAX_PIXELS {
-        return Err(format!("{w}x{h} is too large"));
-    }
+    checked_pixels(w, h)?;
     let mut warnings = Vec::new();
     if jpeg_is_cut_off(bytes) {
         warnings.push("the JPEG file ends too early: part of the picture may be missing".into());

@@ -27,7 +27,7 @@ pub fn output_base(cfg: &Config, item: &Item, steps: &Steps) -> PathBuf {
 }
 
 /// The files written for `out_base`: TIFF master and JPEG, as far as they are switched on.
-fn output_files(out_base: &Path, p: &ExportParams) -> Vec<PathBuf> {
+pub(crate) fn output_files(out_base: &Path, p: &ExportParams) -> Vec<PathBuf> {
     [(p.tiff16, ".tif"), (p.jpeg, ".jpg")]
         .into_iter()
         .filter(|(on, _)| *on)

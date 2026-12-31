@@ -20,7 +20,8 @@ gets a before/after sheet, so you can judge the result and adjust it.
 - Windows or Linux, 64-bit (x86-64).
 - An NVIDIA graphics card is recommended. Without one the models run on the processor, which is much
   slower: minutes instead of seconds per picture.
-- About 8 GB of disk space, plus the results.
+- About 8 GB of disk space, plus the results. With the default settings each picture takes about 10
+  bytes per pixel, half of it for the cache: 1.2 GB for a scan of 120 megapixels.
 - To build it: [mise](https://mise.jdx.dev), which installs everything else, and a C compiler (on
   Windows the Visual Studio Build Tools with the C++ workload).
 
@@ -51,6 +52,9 @@ mise run sample 20                                  # 20 pictures, spread over t
 2. Change `config.toml` if something is off. [docs/tuning.md](docs/tuning.md) lists what to change for
    which problem. Then run the sample again.
 3. `mise run restore` processes everything. Ctrl+C stops it, and the same command goes on later.
+   It warns if the disk space will not be enough, and stops before a drive is full. To make room, delete
+   the large files of the cache with `phr clean --yes`; the results stay. Then select the folders that
+   are not done, such as `--only "box 07/*"`: a run makes the cache of every selected picture again.
 4. `mise run status` lists the pictures with errors or warnings.
 
 | Folder | Content |

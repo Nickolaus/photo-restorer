@@ -2,12 +2,12 @@
 
 use phr_app::engine::Engine;
 use phr_app::items::{Item, discover};
-use phr_app::pipeline::{Manifest, RunOptions, Summary, run};
+use phr_app::pipeline::{Manifest, RunOptions, Summary, free_space, run};
 use phr_core::config::Config;
 use phr_imaging::buffer::Rgb32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The test picture is small, so its dust is large for a slide.
 const DUST: &str = "[steps.dust]\nreference_long_edge = 320\n";
@@ -91,6 +91,7 @@ impl Env {
             cancel: cancel.clone(),
             log: &log,
             overview_dir: None,
+            free_space: &free_space,
         };
         run(&self.cfg, &Engine::new(&self.cfg), &self.items(), &opt)
     }
@@ -160,6 +161,7 @@ fn a_model_that_cannot_be_opened_is_tried_once() {
         cancel: Arc::default(),
         log: &|m| lines.lock().unwrap().push(m),
         overview_dir: None,
+        free_space: &free_space,
     };
     assert_eq!(run(&e.cfg, &Engine::new(&e.cfg), &e.items(), &opt).ok, 4);
     let lines = lines.into_inner().unwrap();
@@ -194,6 +196,104 @@ fn a_cancelled_run_keeps_finished_gpu_work() {
         assert_eq!(e.run_with(false, Some(cancel_at)).ok, 0);
         assert_eq!(e.manifest().status, "incomplete", "{cancel_at}");
     }
+}
+
+#[test]
+fn a_run_stops_before_the_drive_is_full_and_goes_on_later() {
+    let names: Vec<String> = (0..9).map(|n| format!("{n}.jpg")).collect();
+    let e = env(&names.iter().map(String::as_str).collect::<Vec<_>>(), TELEA);
+    let full = AtomicBool::new(false);
+    let opt = RunOptions {
+        force: false,
+        workers: 1,
+        cancel: Arc::default(),
+        log: &|m| {
+            // from the first result on
+            if m.trim_start().starts_with("finish") {
+                full.store(true, Ordering::Relaxed);
+            }
+        },
+        overview_dir: None,
+        free_space: &|_| {
+            Ok(if full.load(Ordering::Relaxed) {
+                1000
+            } else {
+                1 << 40
+            })
+        },
+    };
+    let engine = Engine::new(&e.cfg);
+    let s = run(&e.cfg, &engine, &e.items(), &opt);
+    assert!((1..9).contains(&s.ok), "{s:?}");
+    assert!(s.errors.is_empty() && !s.interrupted, "{s:?}");
+    let warned = |s: &Summary| s.notes.iter().any(|n| n.contains("will stop before"));
+    assert!(!warned(&s));
+    assert!(s.stopped.unwrap().contains("almost full"));
+
+    // still full: said before the start, and nothing new is finished
+    let again = run(&e.cfg, &engine, &e.items(), &opt);
+    assert!(again.stopped.is_some() && again.errors.is_empty());
+    assert!(warned(&again));
+
+    let s = e.run();
+    assert_eq!((s.ok, s.stopped), (9, None));
+    // nothing left to write: a full drive does not matter
+    let s = run(&e.cfg, &engine, &e.items(), &opt);
+    assert!(!warned(&s));
+    assert_eq!((s.ok, s.stopped), (9, None));
+}
+
+#[test]
+fn a_full_backup_drive_is_no_error_of_an_image() {
+    let e = env(
+        &["a.jpg", "b.jpg"],
+        &format!("originals_backup = \"backup\"\n{TELEA}"),
+    );
+    // another value at each call, as on a drive in use
+    let free = AtomicU64::new(100_000);
+    let opt = RunOptions {
+        force: false,
+        workers: 2,
+        cancel: Arc::default(),
+        log: &|_| {},
+        overview_dir: None,
+        free_space: &|_| Ok(free.fetch_sub(1, Ordering::Relaxed)),
+    };
+    let s = run(&e.cfg, &Engine::new(&e.cfg), &e.items(), &opt);
+    assert!(s.stopped.is_some() && s.errors.is_empty(), "{s:?}");
+    assert!(!e.dir.path().join("backup").exists());
+    assert_eq!(e.run().ok, 2);
+    assert!(e.dir.path().join("backup/a.jpg").is_file());
+}
+
+#[test]
+fn a_damaged_header_does_not_stop_the_run() {
+    let e = env(&["a.png", "b.jpg"], TELEA);
+    // a PNG that claims 40 000 x 40 000 pixels
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    for _ in 0..2 {
+        png.extend(40_000u32.to_be_bytes());
+    }
+    png.extend([8, 2, 0, 0, 0]);
+    let crc = png[12..].iter().fold(!0u32, |crc, b| {
+        (0..8).fold(crc ^ *b as u32, |c, _| {
+            (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg())
+        })
+    });
+    png.extend((!crc).to_be_bytes());
+    png.extend(b"\0\0\0\0IDAT");
+    std::fs::write(e.dir.path().join("input/a.png"), png).unwrap();
+    let opt = RunOptions {
+        force: false,
+        workers: 1,
+        cancel: Arc::default(),
+        log: &|_| {},
+        overview_dir: None,
+        free_space: &|_| Ok(10_000_000_000),
+    };
+    let s = run(&e.cfg, &Engine::new(&e.cfg), &e.items(), &opt);
+    assert_eq!((s.ok, s.errors.len(), &s.stopped), (1, 1, &None), "{s:?}");
+    assert!(s.errors.values().all(|m| m.contains("too large")), "{s:?}");
 }
 
 #[test]

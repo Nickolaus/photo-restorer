@@ -53,6 +53,7 @@ impl Env {
             cancel: cancel.clone(),
             log,
             recheck: Duration::from_millis(30),
+            free_space: &phr_app::pipeline::free_space,
         })
     }
 
