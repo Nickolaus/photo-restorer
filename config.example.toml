@@ -94,6 +94,7 @@ max_exposure_shift = 0.4           # exposure gamma stays within 1 +- this
 exposure_p90_min = 0.62            # 90th brightness percentile below this = underexposed subject ...
 exposure_p90_target = 0.72         # ... boosted (linear light, soft shoulder) until it reaches this
 max_exposure_ev = 3.0              # largest boost in stops
+max_face_brightness = 0.77         # hold bright tones if a face would get brighter than this (median, 0..1); 1 = no limit
 exposure_protect_key = true        # night / stage / silhouette and snow / beach scenes are left as they are
 shadow_lift = 0.5                  # local shadow lift: stops per stop below the start (0 = off); near-black stays dark
 shadow_lift_below_ev = 1.5         # lift starts this many stops below middle gray

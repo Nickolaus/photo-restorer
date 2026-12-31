@@ -469,6 +469,9 @@ pub struct ColorParams {
     pub exposure_p90_target: f64,
     /// largest exposure boost in stops (EV)
     pub max_exposure_ev: f64,
+    /// tones as bright as a clearly detected face are brightened less if its median brightness (as
+    /// displayed) would get above this; dark tones still get brighter; 1 = no limit
+    pub max_face_brightness: f64,
     /// leave intentionally dark (night, stage) / bright (snow) scenes alone; a slide burnt out in
     /// the scan (mostly pure white) is darkened all the same, and a dark scene with mid-tones
     /// (a subject in flash light) still gets the exposure boost
@@ -499,6 +502,13 @@ pub struct ColorParams {
     pub gamma: f64,
 }
 
+impl ColorParams {
+    /// Does the exposure correction look for faces (which needs the face detector)?
+    pub fn limits_faces(&self) -> bool {
+        self.enabled && self.auto_exposure && self.max_face_brightness < 1.0
+    }
+}
+
 impl Default for ColorParams {
     fn default() -> Self {
         Self {
@@ -523,6 +533,7 @@ impl Default for ColorParams {
             exposure_p90_min: 0.62,
             exposure_p90_target: 0.72,
             max_exposure_ev: 3.0,
+            max_face_brightness: 0.77,
             exposure_protect_key: true,
             shadow_lift: 0.5,
             shadow_lift_below_ev: 1.5,

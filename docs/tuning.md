@@ -62,6 +62,8 @@ mise run models-export -- --only scunet
 | colorful scenes lose color | the same, with `neutralize_strength` 0.5 |
 | colors too strong | lower `saturation` |
 | dusk or a dark room became too bright | `auto_exposure = false` for these pictures; or set `max_exposure_ev` below the `ev` in the manifest (if that is 0, lower `exposure_strength`) |
+| faces are too bright | lower `max_face_brightness` (0.72); a face that is bright in the scan stays so |
+| bright parts beside a face look dull or flat, `face_limit` is in the manifest | raise `max_face_brightness` (0.82; 1 turns the limit off) |
 | a dark slide stays too dark | raise `exposure_p90_target` (0.8); with the warning "exposure boost limited" raise `max_exposure_ev`; if `ev` in the manifest is 0, raise `exposure_min` (0.35) |
 | shadows too dark | raise `shadow_lift` (0.7) or lower `shadow_lift_below_ev` (1.0) |
 | shadows look flat or hazy | lower `shadow_lift` (0.3; 0 turns it off) |

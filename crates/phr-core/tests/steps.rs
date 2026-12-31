@@ -3,6 +3,7 @@
 use phr_core::config::{
     BorderParams, ColorParams, DenoiseParams, DustParams, LevelsMode, NeutralizeMode, Polarity,
 };
+use phr_core::ports::Face;
 use phr_core::steps::{border, color, denoise, dust};
 use phr_core::units::RefPx;
 use phr_imaging::buffer::{Mask, Rgb8, Rgb32};
@@ -2423,6 +2424,197 @@ fn color_correction_survives_tiny_and_blank_images() {
                     "{w}x{h} {v:?}"
                 );
             }
+        }
+    }
+}
+
+/// A dark scene with a lit face of 200 px, and a window that decides which correction is used:
+/// without it the boost, with it the gamma.
+fn lit_face(window: bool) -> (Rgb32, Face) {
+    let mut img = Rgb32::from_fn(1000, 700, |x, y| {
+        [0.05 + 0.01 * ((x * 7 + y * 13) % 17) as f32; 3]
+    });
+    let mut fill = |x0: usize, y0: usize, w: usize, h: usize, c: [f32; 3]| {
+        for y in y0..y0 + h {
+            for x in x0..x0 + w {
+                img.set_px(x, y, c);
+            }
+        }
+    };
+    fill(400, 200, 200, 240, [0.70, 0.56, 0.48]);
+    fill(40, 40, 80, 80, [1.0; 3]);
+    if window {
+        fill(700, 100, 250, 500, [0.9; 3]);
+    }
+    let face = Face {
+        x: 400.0,
+        y: 200.0,
+        w: 200.0,
+        h: 240.0,
+        landmarks: [[0.0; 2]; 5],
+        score: 0.9,
+    };
+    (img, face)
+}
+
+#[test]
+fn a_face_limits_the_brightening() {
+    let p = ColorParams {
+        max_face_brightness: 0.7,
+        ..Default::default()
+    };
+    let no_exposure = ColorParams {
+        auto_exposure: false,
+        shadow_lift: 0.0,
+        ..p.clone()
+    };
+    let p = ColorParams {
+        shadow_lift: 0.0, // measured after the exposure: would hide its effect
+        ..p
+    };
+    for window in [false, true] {
+        let (img, face) = lit_face(window);
+        let (plain, m_plain, w_plain) = color::correct(&img, &p);
+        let found = vec![face.clone()];
+        let (out, m, w) = color::correct_with_faces(&img, &p, |_| found);
+        assert_eq!(m_plain.exposure.ev > 0.0, !window, "{:?}", m_plain.exposure);
+        assert!(m_plain.exposure.face_limit.is_none());
+        let limit = m.exposure.face_limit.clone().expect("limited");
+        assert!(
+            limit.face_before < 0.7 && limit.face_unlimited > 0.7,
+            "{limit:?}"
+        );
+        assert!((limit.face_after - 0.7).abs() < 0.005, "{limit:?}");
+        // the room gets the same exposure as without the face, and the same warnings
+        assert_eq!(m.exposure.ev, m_plain.exposure.ev);
+        assert_eq!(m.exposure.gamma, m_plain.exposure.gamma);
+        assert_eq!(w, w_plain);
+        assert!(limit.ev < m.exposure.ev || limit.gamma > m.exposure.gamma);
+        // between the picture without exposure correction and the one without the limit
+        let (dark, ..) = color::correct(&img, &no_exposure);
+        for ((d, o), b) in dark
+            .as_slice()
+            .iter()
+            .zip(out.as_slice())
+            .zip(plain.as_slice())
+        {
+            assert!(*o >= d - 1e-3 && *o <= b + 1e-3, "{d} {o} {b}");
+        }
+        let room = |i: &Rgb32| {
+            let row = (0..400).map(|x| i.px(x, 550)[0] as f64);
+            row.sum::<f64>() / 400.0
+        };
+        let kept = (room(&out) - room(&dark)) / (room(&plain) - room(&dark));
+        assert!(kept > 0.8, "the room got only {kept:.2} of its brightening");
+    }
+}
+
+#[test]
+fn a_face_that_is_too_bright_already_stays_as_it_is_while_the_dark_room_gets_brighter() {
+    let (img, face) = lit_face(false);
+    let p = ColorParams {
+        max_face_brightness: 0.3,
+        ..Default::default()
+    };
+    let off = ColorParams {
+        auto_exposure: false,
+        ..p.clone()
+    };
+    let (out, m, _) = color::correct_with_faces(&img, &p, |_| vec![face]);
+    let limit = m.exposure.face_limit.expect("limited");
+    assert_eq!((limit.ev, limit.gamma), (0.0, 1.0));
+    let (dark, ..) = color::correct(&img, &off);
+    let px = |i: &Rgb32, x, y| i.px(x, y)[0];
+    assert!(
+        (px(&out, 500, 320) - px(&dark, 500, 320)).abs() < 0.02,
+        "face"
+    );
+    assert!(px(&out, 200, 500) > px(&dark, 200, 500) + 0.02, "room");
+}
+
+#[test]
+fn faces_that_do_not_count_change_nothing() {
+    let (img, face) = lit_face(false);
+    let p = ColorParams {
+        max_face_brightness: 0.7,
+        ..Default::default()
+    };
+    let (plain, m_plain, w_plain) = color::correct(&img, &p);
+    let with = |p: &ColorParams, faces: Vec<Face>| color::correct_with_faces(&img, p, |_| faces);
+    let same = |faces: Vec<Face>| {
+        let (out, m, w) = with(&p, faces);
+        out.as_slice() == plain.as_slice() && m.exposure == m_plain.exposure && w == w_plain
+    };
+    assert!(!same(vec![face.clone()]), "the face itself counts");
+    let doubtful = Face {
+        score: 0.7,
+        ..face.clone()
+    };
+    let small = Face {
+        x: 480.0,
+        w: 30.0,
+        h: 36.0,
+        ..face.clone()
+    };
+    let outside = Face {
+        x: 5000.0,
+        ..face.clone()
+    };
+    let dark = Face {
+        x: 100.0,
+        y: 300.0,
+        ..face.clone()
+    };
+    for f in [doubtful, small, outside, dark.clone()] {
+        assert!(same(vec![f.clone()]), "{f:?}");
+    }
+    // the brightest face counts, in any order
+    let (one, ..) = with(&p, vec![face.clone()]);
+    let (two, ..) = with(&p, vec![dark, face]);
+    assert_eq!(one.as_slice(), two.as_slice());
+}
+
+#[test]
+fn faces_are_only_looked_for_when_the_slide_is_brightened() {
+    let never = |_: &Rgb32| -> Vec<Face> { panic!("not needed") };
+    let (dark, _) = lit_face(false);
+    for off in [
+        ColorParams {
+            max_face_brightness: 1.0,
+            ..Default::default()
+        },
+        ColorParams {
+            auto_exposure: false,
+            ..Default::default()
+        },
+    ] {
+        color::correct_with_faces(&dark, &off, never);
+    }
+    color::correct_with_faces(&photo(1), &ColorParams::default(), never);
+}
+
+#[test]
+fn a_face_limit_never_swaps_dark_and_bright() {
+    // a gray ramp below the scene, with settings far stronger than the defaults
+    let (mut img, face) = lit_face(false);
+    for y in 600..700 {
+        for x in 0..1000 {
+            img.set_px(x, y, [x as f32 / 1000.0 * 0.6; 3]);
+        }
+    }
+    for limit in [0.3, 0.5, 0.77] {
+        let p = ColorParams {
+            max_face_brightness: limit,
+            max_exposure_ev: 6.0,
+            exposure_p90_target: 0.95,
+            shadow_lift: 0.0,
+            ..Default::default()
+        };
+        let (out, m, _) = color::correct_with_faces(&img, &p, |_| vec![face.clone()]);
+        assert!(m.exposure.face_limit.is_some(), "{:?}", m.exposure);
+        for x in 1..1000 {
+            let (a, b) = (out.px(x - 1, 650)[1], out.px(x, 650)[1]);
+            assert!(b >= a - 1e-4, "limit {limit}, x {x}: {a} {b}");
         }
     }
 }

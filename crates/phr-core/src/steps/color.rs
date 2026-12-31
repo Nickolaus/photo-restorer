@@ -15,7 +15,8 @@
 //!     white, and lights on a dark night scene (no mid-tones) are left alone. Otherwise one gamma
 //!     moves the median brightness towards a target (dull or washed-out slides); intentionally
 //!     dark (night, stage, silhouette) and bright (snow, beach) scenes are left alone. Whichever
-//!     of the two brightens more is used;
+//!     of the two brightens more is used. If a face would get too bright, tones as bright as the
+//!     face are brightened less, dark ones as usual;
 //!  4. local shadow lift: shadows (well below middle gray), judged on their surroundings with an
 //!     edge-aware (guided) filter, are brightened in linear light, so detail in shadows opens
 //!     up without halos or a flat look; real black stays black and lifted color is damped;
@@ -26,6 +27,7 @@
 
 use crate::config::{ColorParams, LevelsMode, NeutralizeMode};
 use crate::metrics::{StepReport, round, round_vec};
+use crate::ports::Face;
 use phr_imaging::buffer::reflect101;
 use phr_imaging::buffer::{Gray32, Image, Rgb32};
 use phr_imaging::clahe::clahe_u16;
@@ -38,7 +40,7 @@ use phr_imaging::stats::{median, percentile, percentiles};
 use rayon::prelude::*;
 use serde::Serialize;
 
-pub const VERSION: &str = "27";
+pub const VERSION: &str = "29";
 
 fn analysis_view(img: &Rgb32, margin: f64) -> Rgb32 {
     let small = resize_max(img, 1024);
@@ -219,6 +221,22 @@ pub struct Exposure {
     pub skipped: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub median_after: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub face_limit: Option<FaceLimit>,
+}
+
+/// Bright tones were brightened less, because a face would have become too bright. `ev` and `gamma`
+/// of the exposure still hold for dark tones.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct FaceLimit {
+    /// boost and gamma for tones as bright as the face
+    pub ev: f64,
+    pub gamma: f64,
+    /// median brightness of the brightest face: before the exposure correction, without the limit
+    /// and with it
+    pub face_before: f64,
+    pub face_unlimited: f64,
+    pub face_after: f64,
 }
 
 /// Gamma that moves the median brightness towards `exposure_target`, only when the median lies
@@ -236,6 +254,7 @@ pub fn exposure_gamma(y: &[f32], scan_white: f64, p: &ColorParams) -> (f64, Expo
         ev: 0.0,
         skipped: None,
         median_after: None,
+        face_limit: None,
     };
     let mut warnings = vec![];
     let (lo, hi, target) = (p.exposure_min, p.exposure_max, p.exposure_target);
@@ -895,19 +914,25 @@ fn shoulder(l: f32, k: f32) -> f32 {
 /// Apply the exposure boost to every pixel: its strongest channel goes through the shoulder, RGB is
 /// scaled by the same ratio. So no channel runs full and the color keeps its hue and saturation;
 /// judged on the luminance, a strong red or lit skin clipped in the red channel and glared.
+fn boost_px(p: [f32; 3], k: f32) -> [f32; 3] {
+    let lin = p.map(|v| srgb_to_linear(v.clamp(0.0, 1.0)));
+    let top = lin[0].max(lin[1]).max(lin[2]);
+    let ratio = if top > 1e-6 {
+        shoulder(top, k) / top
+    } else {
+        k
+    };
+    lin.map(|l| linear_to_srgb((l * ratio).min(1.0)))
+}
+
 fn boost(img: &mut Rgb32, k: f32) {
-    img.as_mut_slice().par_chunks_exact_mut(3).for_each(|p| {
-        let lin = [0, 1, 2].map(|c| srgb_to_linear(p[c].clamp(0.0, 1.0)));
-        let top = lin[0].max(lin[1]).max(lin[2]);
-        let ratio = if top > 1e-6 {
-            shoulder(top, k) / top
-        } else {
-            k
-        };
-        for c in 0..3 {
-            p[c] = linear_to_srgb((lin[c] * ratio).min(1.0));
-        }
-    });
+    map_px(img, |p| boost_px(p, k));
+}
+
+fn map_px(img: &mut Rgb32, f: impl Fn([f32; 3]) -> [f32; 3] + Sync) {
+    img.as_mut_slice()
+        .par_chunks_exact_mut(3)
+        .for_each(|p| p.copy_from_slice(&f([p[0], p[1], p[2]])));
 }
 
 /// Tiles per axis for the local contrast. Each tile has a table of 65536 entries, so there are
@@ -966,6 +991,198 @@ fn exposure_boost(
     (ev > 0.01).then_some(ev)
 }
 
+/// Only sure and large faces limit the exposure: small or doubtful ones are often no face, or
+/// nobody the picture is about.
+pub const FACE_MIN_SCORE: f32 = 0.8;
+/// Smallest face width as a share of the long edge.
+const FACE_MIN_WIDTH: f32 = 0.04;
+
+/// The brightening of the exposure correction.
+#[derive(Clone, Copy)]
+enum Brighten {
+    Boost(f64),
+    Gamma(f64),
+}
+
+impl Brighten {
+    fn apply(self, img: &mut Rgb32) {
+        match self {
+            Self::Boost(ev) => boost(img, 2f32.powf(ev as f32)),
+            Self::Gamma(g) => powf_img(img, [g as f32; 3]),
+        }
+    }
+
+    /// The same for one pixel.
+    fn px(self) -> impl Fn([f32; 3]) -> [f32; 3] + Sync {
+        let (is_boost, v) = match self {
+            Self::Boost(ev) => (true, 2f32.powf(ev as f32)),
+            Self::Gamma(g) => (false, g as f32),
+        };
+        move |p| {
+            if is_boost {
+                boost_px(p, v)
+            } else {
+                p.map(|c| c.powf(v))
+            }
+        }
+    }
+
+    /// Boost in stops and gamma, rounded for the metrics.
+    fn values(self) -> (f64, f64) {
+        match self {
+            Self::Boost(ev) => (round(ev, 2), 1.0),
+            Self::Gamma(g) => (0.0, round(g, 3)),
+        }
+    }
+
+    /// `share` of the way from no change (0) to this one (1).
+    fn part(self, share: f64) -> Self {
+        match self {
+            Self::Boost(ev) => Self::Boost(ev * share),
+            Self::Gamma(g) => Self::Gamma(1.0 + (g - 1.0) * share),
+        }
+    }
+}
+
+/// Smallest slope of the tone curve of `Held`, against the limited brightening alone. A flatter
+/// curve would press tones together, a falling one would swap dark and bright.
+const HELD_MIN_SLOPE: f32 = 0.2;
+
+/// Brightening for a slide with a face at its limit: tones as bright as the face get `limited`,
+/// dark ones up to `wanted`. With `limited` alone a face in flash light left the room gloomy.
+struct Held {
+    limited: Brighten,
+    wanted: Brighten,
+    /// brightness from which on only `limited` applies
+    hold: f32,
+    /// share of the way to `wanted` for black
+    share: f32,
+}
+
+impl Held {
+    fn new(limited: Brighten, wanted: Brighten, hold: f64) -> Self {
+        let mut held = Self {
+            limited,
+            wanted,
+            hold: hold.max(0.01) as f32,
+            share: 1.0,
+        };
+        while held.share > 0.0 && !held.keeps_order() {
+            held.share = (held.share - 0.1).max(0.0);
+        }
+        held
+    }
+
+    fn keeps_order(&self) -> bool {
+        let (base, held) = (self.limited.px(), self.px());
+        // steps get finer towards black, where a strong boost does nearly all of its work
+        let ramp = |f: &dyn Fn([f32; 3]) -> [f32; 3]| -> Vec<f32> {
+            let gray = |i: i32| (i as f32 / 1024.0).powi(2);
+            (0..=1024).map(|i| f([gray(i); 3])[0]).collect()
+        };
+        let (b, h) = (ramp(&base), ramp(&held));
+        let steps = b.windows(2).zip(h.windows(2));
+        steps
+            .into_iter()
+            .all(|(b, h)| h[1] - h[0] >= HELD_MIN_SLOPE * (b[1] - b[0]))
+    }
+
+    fn px(&self) -> impl Fn([f32; 3]) -> [f32; 3] + Sync {
+        let (limited, wanted) = (self.limited.px(), self.wanted.px());
+        let (hold, share) = (self.hold, self.share);
+        move |p| {
+            let a = limited(p);
+            let t = (luma601(a) / hold).clamp(0.0, 1.0);
+            let w = share * (1.0 - t * t * (3.0 - 2.0 * t));
+            if w == 0.0 {
+                return a;
+            }
+            let b = wanted(p);
+            [0, 1, 2].map(|c| a[c] + w * (b[c] - a[c]))
+        }
+    }
+
+    fn apply(&self, img: &mut Rgb32) {
+        map_px(img, self.px());
+    }
+}
+
+fn luma_median(img: &Rgb32) -> f64 {
+    let mut l: Vec<f32> = img
+        .as_slice()
+        .par_chunks_exact(3)
+        .map(|q| luma601([q[0], q[1], q[2]]))
+        .collect();
+    median(&mut l)
+}
+
+/// Pixels from the middle of a face, without most of the hair and background in its box.
+fn face_sample(img: &Rgb32, f: &Face) -> Option<Rgb32> {
+    let range = |start: f32, len: f32, end: usize| {
+        (start.max(0.0) as usize).min(end)..((start + len).max(0.0) as usize).min(end)
+    };
+    let xs = range(f.x + 0.2 * f.w, 0.6 * f.w, img.width());
+    let ys = range(f.y + 0.2 * f.h, 0.65 * f.h, img.height());
+    let step = (xs.len().max(ys.len()) / 256).max(1);
+    let (w, h) = (xs.len().div_ceil(step), ys.len().div_ceil(step));
+    (w > 0 && h > 0).then(|| {
+        Rgb32::from_fn(w, h, |x, y| {
+            img.px(xs.start + x * step, ys.start + y * step)
+        })
+    })
+}
+
+/// The part of `wanted` that keeps every sure, large face at or below `max_face_brightness`;
+/// `None` if all of it does. For a face that is too bright already it is none. Darker tones than
+/// the face still get more (see `Held`).
+fn limit_to_faces(
+    img: &Rgb32,
+    faces: &[Face],
+    wanted: Brighten,
+    p: &ColorParams,
+) -> Option<(Held, FaceLimit)> {
+    let min_width = FACE_MIN_WIDTH * img.width().max(img.height()) as f32;
+    let samples: Vec<Rgb32> = faces
+        .iter()
+        .filter(|f| f.score >= FACE_MIN_SCORE && f.w >= min_width)
+        .filter_map(|f| face_sample(img, f))
+        .collect();
+    let brightest_after = |apply: &dyn Fn(&mut Rgb32)| {
+        let median = |s: &Rgb32| {
+            let mut s = s.clone();
+            apply(&mut s);
+            luma_median(&s)
+        };
+        samples.iter().map(median).fold(0.0, f64::max)
+    };
+    let brightest = |b: Brighten| brightest_after(&|s| b.apply(s));
+    let face_wanted = brightest(wanted);
+    if face_wanted <= p.max_face_brightness {
+        return None;
+    }
+    // more brightening never makes a pixel darker, so halving the interval finds the limit
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..12 {
+        let mid = 0.5 * (lo + hi);
+        if brightest(wanted.part(mid)) <= p.max_face_brightness {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let limited = wanted.part(lo);
+    let held = Held::new(limited, wanted, p.max_face_brightness);
+    let (ev, gamma) = limited.values();
+    let info = FaceLimit {
+        ev,
+        gamma,
+        face_before: round(brightest(wanted.part(0.0)), 3),
+        face_unlimited: round(face_wanted, 3),
+        face_after: round(brightest_after(&|s| held.apply(s)), 3),
+    };
+    Some((held, info))
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ColorMetrics {
     pub black_point: Vec<f64>,
@@ -1002,6 +1219,17 @@ fn powf_img(img: &mut Rgb32, g: [f32; 3]) {
 
 /// Corrected image, what was measured and applied, and warnings.
 pub fn correct(img: &Rgb32, p: &ColorParams) -> (Rgb32, ColorMetrics, Vec<String>) {
+    correct_with_faces(img, p, |_| Vec::new())
+}
+
+/// Like `correct`, but brightens less if a face would get too bright. `find_faces` is only asked
+/// if the slide is to be brightened. It gets the picture after levels and gray balance, where
+/// more faces are found than in a dark or tinted scan.
+pub fn correct_with_faces(
+    img: &Rgb32,
+    p: &ColorParams,
+    find_faces: impl FnOnce(&Rgb32) -> Vec<Face>,
+) -> (Rgb32, ColorMetrics, Vec<String>) {
     if img.len_px() == 0 {
         // nothing to measure: the metrics of a black pixel
         let (_, m, _) = correct(&Rgb32::new(1, 1), p);
@@ -1117,33 +1345,35 @@ pub fn correct(img: &Rgb32, p: &ColorParams) -> (Rgb32, ColorMetrics, Vec<String
     };
     // whichever brightens more: the boost (dark subject) or the gamma (dull mid-tones)
     let use_boost = ev.is_some_and(|ev| {
-        let luma_median = |im: &Rgb32| {
-            let mut l: Vec<f32> = im
-                .as_slice()
-                .par_chunks_exact(3)
-                .map(|q| luma601([q[0], q[1], q[2]]))
-                .collect();
-            median(&mut l)
-        };
         let mut vb = v2.clone();
         boost(&mut vb, 2f32.powf(ev as f32));
         let mut vg = v2.clone();
         powf_img(&mut vg, [g_exp as f32; 3]);
         luma_median(&vb) > luma_median(&vg)
     });
-    if let (true, Some(ev)) = (use_boost, ev) {
-        boost(&mut out, 2f32.powf(ev as f32));
-        boost(&mut v2, 2f32.powf(ev as f32));
-        exposure.ev = round(ev, 2);
-        exposure.gamma = 1.0;
-        exposure.skipped = None;
-        warnings.extend(w_boost);
-    } else {
-        warnings.extend(w_exp);
-        if g_exp != 1.0 {
-            powf_img(&mut out, [g_exp as f32; 3]);
-            powf_img(&mut v2, [g_exp as f32; 3]);
+    let (change, w_change) = match ev {
+        Some(ev) if use_boost => {
+            exposure.skipped = None;
+            (Brighten::Boost(ev), w_boost)
         }
+        _ => (Brighten::Gamma(g_exp), w_exp),
+    };
+    warnings.extend(w_change);
+    (exposure.ev, exposure.gamma) = change.values();
+    let mut held = None;
+    if (use_boost || g_exp < 1.0) && p.limits_faces() {
+        let faces = find_faces(&out);
+        if let Some((h, info)) = limit_to_faces(&out, &faces, change, p) {
+            exposure.face_limit = Some(info);
+            held = Some(h);
+        }
+    }
+    if let Some(h) = held {
+        h.apply(&mut out);
+        h.apply(&mut v2);
+    } else if use_boost || g_exp != 1.0 {
+        change.apply(&mut out);
+        change.apply(&mut v2);
     }
 
     // 4. local shadow lift
@@ -1247,6 +1477,54 @@ mod lift_tests {
     use super::*;
 
     /// Processing in row bands must give the same picture as one band over the whole image.
+    /// Dark tones of one color never get brighter than bright ones of it, and gray keeps contrast.
+    #[test]
+    fn a_held_exposure_keeps_the_order_of_tones() {
+        let colors = [
+            [1.0, 1.0, 1.0],
+            [1.0, 0.8, 0.68],
+            [1.0, 0.2, 0.1],
+            [0.1, 1.0, 0.2],
+            [0.1, 0.2, 1.0],
+        ];
+        let ramp = |f: &dyn Fn([f32; 3]) -> [f32; 3], color: [f32; 3]| -> Vec<[f32; 3]> {
+            (0..=1000)
+                .map(|i| f(color.map(|c| c * i as f32 / 1000.0)))
+                .collect()
+        };
+        for wanted in [Brighten::Boost(3.0), Brighten::Gamma(0.6)] {
+            for part in [0.0, 0.3, 0.7] {
+                let held = Held::new(wanted.part(part), wanted, 0.77);
+                assert_eq!(held.share, 1.0, "the defaults need no weaker room");
+                for color in colors {
+                    for q in ramp(&held.px(), color).windows(2) {
+                        assert!(luma601(q[1]) >= luma601(q[0]) - 1e-6, "{color:?} {q:?}");
+                    }
+                }
+            }
+        }
+        // far stronger than the defaults: less for the room instead of a flat or falling curve
+        for ev in [4.0, 4.5, 5.0, 5.5, 6.0] {
+            for hold in [0.3, 0.5, 0.77] {
+                let held = Held::new(Brighten::Boost(0.0), Brighten::Boost(ev), hold);
+                assert!(held.share > 0.0 && held.share < 1.0, "{ev} {hold}");
+                for q in ramp(&held.px(), [1.0; 3]).windows(2) {
+                    assert!(q[1][0] - q[0][0] >= 0.15 * 0.001, "{ev} {hold} {q:?}");
+                }
+            }
+        }
+        // a fall between two dark grays, far narrower than 1/256
+        let held = Held::new(Brighten::Boost(6.999512), Brighten::Boost(10.0), 0.3);
+        for q in (0..=2000)
+            .map(|i| i as f32 * 1e-5)
+            .collect::<Vec<_>>()
+            .windows(2)
+        {
+            let (a, b) = (held.px()([q[0]; 3])[0], held.px()([q[1]; 3])[0]);
+            assert!(b >= a - 1e-6, "{q:?}: {a} {b}");
+        }
+    }
+
     #[test]
     fn banded_lift_matches_whole_image() {
         // deterministic pseudo-random grain from the pixel position

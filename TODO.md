@@ -9,10 +9,10 @@ every tuned value on other boxes and scanners before trusting it.
 
 ## Color and exposure (in order)
 
-1. **Expose for the subject, not the whole picture.** A bright face in front of a dark wall gets a
-   large boost and turns nearly white; a backlit subject stays dark. Limiting the boost by the
-   brightest areas does not work: a lamp or a sunlit background then keeps the whole picture too dark.
-   Use the brightness of the detected faces.
+1. **Expose for the subject, not the whole picture.** A detected face limits the brightening of
+   bright tones (`max_face_brightness`), but a face that stays dark, such as a backlit subject, does
+   not raise it. Limiting the boost by the brightest areas does not work: a lamp or a sunlit
+   background then keeps the whole picture too dark.
 2. **Rest of the color cast.**
    - A large warm area, such as a wall, fills the brightness bands and leaves gray and white clothes
      bluish.

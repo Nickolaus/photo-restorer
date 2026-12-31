@@ -8,7 +8,7 @@ use phr_core::steps::{border, color, faces};
 
 /// Part of this stage's cache key: bump it when a change in this file can change results. The
 /// steps have their own versions.
-pub const VERSION: &str = "2";
+pub const VERSION: &str = "3";
 
 impl Run<'_> {
     /// Fingerprints of the face models, if the step is on and both are usable.
@@ -20,7 +20,21 @@ impl Run<'_> {
         Some([detector, self.fingerprint(Model::CodeFormer)?])
     }
 
-    pub(super) fn finish_key(&self, job: &Job, face_models: Option<[String; 2]>) -> String {
+    /// Fingerprint of the face detector, if faces limit the exposure and it is usable.
+    pub(super) fn exposure_model(&self, steps: &Steps) -> Option<String> {
+        steps
+            .color
+            .limits_faces()
+            .then(|| self.fingerprint(Model::Yunet))
+            .flatten()
+    }
+
+    pub(super) fn finish_key(
+        &self,
+        job: &Job,
+        face_models: Option<[String; 2]>,
+        exposure_model: Option<String>,
+    ) -> String {
         let s = &job.steps;
         let out = export::output_base(self.cfg, &job.item, s);
         key(&json!([
@@ -36,6 +50,7 @@ impl Run<'_> {
             s.faces,
             s.export,
             face_models,
+            exposure_model,
             out.display().to_string()
         ]))
     }
@@ -56,16 +71,23 @@ impl Run<'_> {
         self.save_gpu(&mut job)?;
         let t0 = Instant::now();
         let s = job.steps.clone();
-        let mut key = self.finish_key(&job, self.face_models(&s));
+        let mut key = self.finish_key(&job, self.face_models(&s), self.exposure_model(&s));
         let mut done = self.finish_done(&job, &key);
         let mut face_models = None;
-        if !done && s.faces.enabled {
-            face_models = self.engine.detector().zip(self.engine.restorer());
-            if face_models.is_none() {
-                // files that still cannot be opened: the result without them may be there
-                key = self.finish_key(&job, None);
-                done = self.finish_done(&job, &key);
+        let mut exposure_detector = None;
+        if !done && (s.faces.enabled || s.color.limits_faces()) {
+            let detector = self.engine.detector();
+            if s.faces.enabled {
+                face_models = detector.clone().zip(self.engine.restorer());
             }
+            exposure_detector = detector.filter(|_| s.color.limits_faces());
+            // files that still cannot be opened: the result without them may be there
+            let restoring = face_models.as_ref().and_then(|_| self.face_models(&s));
+            let limiting = exposure_detector
+                .as_ref()
+                .and_then(|_| self.exposure_model(&s));
+            key = self.finish_key(&job, restoring, limiting);
+            done = self.finish_done(&job, &key);
         }
         if done {
             self.cached.lock().expect("poisoned").finish += 1;
@@ -109,8 +131,21 @@ impl Run<'_> {
         }
         if s.color.enabled {
             let t = Instant::now();
-            let (out, m, warn) = color::correct(&img, &s.color);
+            let mut detected = Ok(vec![]);
+            let (out, m, mut warn) = color::correct_with_faces(&img, &s.color, |view| {
+                if let Some(d) = &exposure_detector {
+                    detected = faces::detect_faces(view, d.as_ref(), 2048, color::FACE_MIN_SCORE);
+                }
+                detected.as_ref().cloned().unwrap_or_default()
+            });
+            detected.map_err(|e| e.to_string())?;
             img = out;
+            let brightened = m.exposure.ev > 0.0 || m.exposure.gamma < 1.0;
+            if s.color.limits_faces() && exposure_detector.is_none() && brightened {
+                warn.push(
+                    "the face detector is unavailable: faces may have become too bright".into(),
+                );
+            }
             let entry = StepEntry::new(&s.color, &m, warn, t);
             result.steps.insert("color".into(), entry);
         }

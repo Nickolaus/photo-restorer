@@ -38,7 +38,11 @@ impl Run<'_> {
         // plan the later stages: load the original here (in parallel) if they need it
         job.gpu_key = gpu::key_for(&job.dust_key, &job.steps, &self.gpu_models(&job.steps));
         job.gpu_cached = self.gpu_done(&job);
-        let finish_key = self.finish_key(&job, self.face_models(&job.steps));
+        let finish_key = self.finish_key(
+            &job,
+            self.face_models(&job.steps),
+            self.exposure_model(&job.steps),
+        );
         let done = job.gpu_cached && self.finish_done(&job, &finish_key);
         self.set_unfinished(&job.item, !done);
         if !done {
