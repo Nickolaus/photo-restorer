@@ -4,11 +4,19 @@
 use super::*;
 use crate::export;
 use crate::util::key;
+use phr_core::ports::{FaceDetector, FaceRestorer};
 use phr_core::steps::{border, color, faces};
 
 /// Part of this stage's cache key: bump it when a change in this file can change results. The
 /// steps have their own versions.
 pub const VERSION: &str = "4";
+
+struct FinishPlan {
+    key: String,
+    done: bool,
+    face_models: Option<(Arc<dyn FaceDetector>, Arc<dyn FaceRestorer>)>,
+    exposure_detector: Option<Arc<dyn FaceDetector>>,
+}
 
 impl Run<'_> {
     /// Fingerprints of the face models, if the step is on and both are usable.
@@ -66,29 +74,48 @@ impl Run<'_> {
             })
     }
 
+    /// Is everything done, with these settings? Then the checkpoint is not needed any more.
+    pub(super) fn finished(&self, job: &Job) -> bool {
+        self.gpu_record(job).is_some() && self.plan_finish(job).done
+    }
+
+    /// The key of this stage, whether its result is there, and otherwise the models it needs.
+    fn plan_finish(&self, job: &Job) -> FinishPlan {
+        let s = &job.steps;
+        let key = self.finish_key(job, self.face_models(s), self.exposure_model(s));
+        let mut plan = FinishPlan {
+            done: self.finish_done(job, &key),
+            key,
+            face_models: None,
+            exposure_detector: None,
+        };
+        if !plan.done && (s.faces.enabled || s.color.uses_faces()) {
+            let detector = self.engine.detector();
+            if s.faces.enabled {
+                plan.face_models = detector.clone().zip(self.engine.restorer());
+            }
+            plan.exposure_detector = detector.filter(|_| s.color.uses_faces());
+            // files that still cannot be opened: the result without them may be there
+            let restoring = plan.face_models.as_ref().and_then(|_| self.face_models(s));
+            let limiting = plan.exposure_detector.as_ref();
+            let limiting = limiting.and_then(|_| self.exposure_model(s));
+            plan.key = self.finish_key(job, restoring, limiting);
+            plan.done = self.finish_done(job, &plan.key);
+        }
+        plan
+    }
+
     pub(super) fn finish(&self, mut job: Job) -> Result<(), String> {
-        // before the cache check below: a rerun after `phr clean` must get its checkpoint back
+        // before the cache check below: new GPU work is kept in any case
         self.save_gpu(&mut job)?;
         let t0 = Instant::now();
         let s = job.steps.clone();
-        let mut key = self.finish_key(&job, self.face_models(&s), self.exposure_model(&s));
-        let mut done = self.finish_done(&job, &key);
-        let mut face_models = None;
-        let mut exposure_detector = None;
-        if !done && (s.faces.enabled || s.color.uses_faces()) {
-            let detector = self.engine.detector();
-            if s.faces.enabled {
-                face_models = detector.clone().zip(self.engine.restorer());
-            }
-            exposure_detector = detector.filter(|_| s.color.uses_faces());
-            // files that still cannot be opened: the result without them may be there
-            let restoring = face_models.as_ref().and_then(|_| self.face_models(&s));
-            let limiting = exposure_detector
-                .as_ref()
-                .and_then(|_| self.exposure_model(&s));
-            key = self.finish_key(&job, restoring, limiting);
-            done = self.finish_done(&job, &key);
-        }
+        let FinishPlan {
+            key,
+            done,
+            face_models,
+            exposure_detector,
+        } = self.plan_finish(&job);
         if done {
             self.cached.lock().expect("poisoned").finish += 1;
             self.progress("finish", &job.item, true, t0);

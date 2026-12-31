@@ -126,15 +126,29 @@ fn only_the_changed_stage_runs_again() {
 }
 
 #[test]
-fn a_cleaned_checkpoint_comes_back_although_finish_is_cached() {
-    let e = env(&["a.jpg"], TELEA);
+fn a_cleaned_checkpoint_only_comes_back_if_it_is_needed() {
+    let mut e = env(&["a.jpg"], TELEA);
     assert_eq!(e.run().ok, 1);
     let before = std::fs::read(e.file("checkpoint.tif")).unwrap();
     std::fs::remove_file(e.file("checkpoint.tif")).unwrap();
     let s = e.run();
-    assert_eq!((s.cached.gpu, s.cached.finish), (0, 1));
+    assert_eq!((s.ok, s.cached.gpu, s.cached.finish), (1, 1, 1));
+    assert_eq!(e.manifest().status, "ok");
+    assert!(!e.file("checkpoint.tif").exists());
+
+    // another setting for the last stage
+    let other = format!("{TELEA}[steps.color]\nneutralize_strength = 0.3");
+    e.cfg = config(e.dir.path(), &other);
+    let s = e.run();
+    assert_eq!((s.ok, s.cached.gpu, s.cached.finish), (1, 0, 0));
     assert_eq!(std::fs::read(e.file("checkpoint.tif")).unwrap(), before);
-    assert_eq!(e.run().cached.gpu, 1);
+
+    // a result is gone
+    std::fs::remove_file(e.file("checkpoint.tif")).unwrap();
+    std::fs::remove_file(e.cfg.output_dir.join("a.jpg")).unwrap();
+    let s = e.run();
+    assert_eq!((s.ok, s.cached.gpu, s.cached.finish), (1, 0, 0));
+    assert!(e.cfg.output_dir.join("a.jpg").is_file());
 }
 
 #[test]
@@ -264,6 +278,25 @@ fn a_full_backup_drive_is_no_error_of_an_image() {
     assert!(!e.dir.path().join("backup").exists());
     assert_eq!(e.run().ok, 2);
     assert!(e.dir.path().join("backup/a.jpg").is_file());
+}
+
+#[test]
+fn a_finished_image_stays_finished_if_its_models_cannot_be_opened() {
+    let e = env(&["a.jpg"], DUST);
+    for model in [
+        "lama_fp32_512",
+        "drunet_color_sigma15_1024_fp16",
+        "scunet_color_real_psnr_1024_fp16",
+        "yunet_2023mar_dynamic",
+    ] {
+        let p = e.cfg.models_dir.join(format!("onnx/{model}.onnx"));
+        phr_io::write_atomic(&p, b"no model").unwrap();
+    }
+    assert_eq!(e.run().ok, 1);
+    std::fs::remove_file(e.file("checkpoint.tif")).unwrap();
+    let s = e.run();
+    assert_eq!((s.ok, s.cached.gpu, s.cached.finish), (1, 1, 1));
+    assert!(!e.file("checkpoint.tif").exists());
 }
 
 #[test]

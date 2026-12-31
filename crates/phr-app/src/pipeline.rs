@@ -13,7 +13,8 @@
 //! Every stage is cached by a key chained from the source hash and the effective parameters
 //! (+ algorithm versions + model hashes). Re-running after changing e.g. color settings only
 //! re-runs the finish stage. Dust removal and denoising happen before color correction so that
-//! tuning color, the most frequently adjusted step, never repeats the expensive GPU work.
+//! tuning color, the most frequently adjusted step, never repeats the expensive GPU work. If
+//! `phr clean` has deleted the checkpoint, that work is only repeated when a later stage has to run.
 //!
 //! A stage leaves a JSON file with its key. It is removed before the stage writes anything else
 //! and written last, so it never vouches for files of another run.

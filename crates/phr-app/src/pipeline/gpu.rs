@@ -46,14 +46,16 @@ impl Run<'_> {
         }
     }
 
+    /// What the stage recorded for `job.gpu_key`. `phr clean` may have deleted the checkpoint.
+    pub(super) fn gpu_record(&self, job: &Job) -> Option<GpuFile> {
+        read_json::<GpuFile>(&job.wd.join("gpu.json"))
+            .filter(|m| !self.opt.force && m.key == job.gpu_key && m.after == job.dust_key)
+    }
+
     /// Is the result for `job.gpu_key` already there?
     pub(super) fn gpu_done(&self, job: &Job) -> bool {
-        !self.opt.force
-            && read_json::<GpuFile>(&job.wd.join("gpu.json")).is_some_and(|m| {
-                m.key == job.gpu_key
-                    && m.after == job.dust_key
-                    && (m.checkpoint_is_source || job.wd.join("checkpoint.tif").is_file())
-            })
+        self.gpu_record(job)
+            .is_some_and(|m| m.checkpoint_is_source || job.wd.join("checkpoint.tif").is_file())
     }
 
     pub(super) fn gpu(&self, mut job: Job, models: &mut GpuModels) -> Result<Job, String> {
@@ -83,7 +85,7 @@ impl Run<'_> {
             }
             // a model that still cannot be opened: the result without it may be there
             job.gpu_key = key_for(&job.dust_key, &s, &used);
-            job.gpu_cached = self.gpu_done(&job);
+            job.gpu_cached = self.gpu_done(&job) || self.finished(&job);
         }
         if job.gpu_cached {
             self.cached.lock().expect("poisoned").gpu += 1;

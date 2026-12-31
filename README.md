@@ -53,8 +53,9 @@ mise run sample 20                                  # 20 pictures, spread over t
    which problem. Then run the sample again.
 3. `mise run restore` processes everything. Ctrl+C stops it, and the same command goes on later.
    It warns if the disk space will not be enough, and stops before a drive is full. To make room, delete
-   the large files of the cache with `phr clean --yes`; the results stay. Then select the folders that
-   are not done, such as `--only "box 07/*"`: a run makes the cache of every selected picture again.
+   the large files of the cache with `phr clean --yes`; the results stay. The same
+   command then goes on with the rest. A finished picture needs its cache only if you change a setting:
+   removing its dust and grain then runs again.
 4. `mise run status` lists the pictures with errors or warnings.
 
 | Folder | Content |

@@ -89,10 +89,12 @@ fn planned(cfg: &Config, i: &Item) -> Option<Vec<Planned>> {
     let tiff = pixels * TIFF_BYTES_PER_PIXEL;
     let wd = cfg.work_dir.join(i.id.as_str());
     let outputs = output_files(&output_base(cfg, i, &steps), &steps.export);
+    // a finished image gets no new checkpoint, unless its settings have changed
+    let finished = wd.join("finish.json").is_file() && outputs.iter().all(|o| o.is_file());
     let mut files = vec![Planned {
         folder: cfg.work_dir.clone(),
         bytes: tiff,
-        missing: !wd.join("checkpoint.tif").is_file(),
+        missing: !finished && !wd.join("checkpoint.tif").is_file(),
     }];
     let mut add = |file: &Path, bytes| {
         files.push(Planned {
