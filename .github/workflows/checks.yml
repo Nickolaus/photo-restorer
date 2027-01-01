@@ -1,0 +1,43 @@
+name: checks
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: System packages of Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev
+      - uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Lint and the pages do not depend on the system: once is enough.
+      - if: runner.os == 'Windows'
+        run: mise exec -- cargo test -q --release --workspace
+      - if: runner.os == 'Linux'
+        run: mise run lint
+      - if: runner.os == 'Linux'
+        run: mise run test
+      - if: runner.os == 'Linux'
+        run: mise exec -- npx playwright install --with-deps chromium
+        working-directory: ui
+      - if: runner.os == 'Linux'
+        run: mise run ui-e2e
