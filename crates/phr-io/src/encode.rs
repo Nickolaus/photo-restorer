@@ -5,7 +5,7 @@ use crate::atomic::write_atomic;
 use crate::tiff_writer::{TiffOptions, encode_rgb16};
 use crate::{IoError, Result};
 use image::ImageEncoder;
-use phr_imaging::buffer::{Mask, Rgb32};
+use phr_imaging::buffer::{Mask, Rgb8, Rgb32};
 use phr_imaging::resize::resize_max;
 use std::path::Path;
 
@@ -37,16 +37,25 @@ pub fn jpeg_bytes(
     icc: Option<&[u8]>,
     quality: u8,
 ) -> std::result::Result<Vec<u8>, String> {
+    jpeg_bytes_u8(&img.to_u8(), icc, quality, true)
+}
+
+/// `small`: a smaller file of the same quality, which takes longer.
+pub(crate) fn jpeg_bytes_u8(
+    px: &Rgb8,
+    icc: Option<&[u8]>,
+    quality: u8,
+    small: bool,
+) -> std::result::Result<Vec<u8>, String> {
     use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
-    let (w, h) = img.dims();
+    let (w, h) = px.dims();
     if w > u16::MAX as usize || h > u16::MAX as usize {
         return Err(format!("{w}x{h} exceeds the JPEG size limit of 65535"));
     }
-    let px = img.to_u8();
     let mut out = Vec::with_capacity(w * h);
     let mut enc = Encoder::new(&mut out, quality.clamp(1, 100));
     enc.set_sampling_factor(SamplingFactor::F_1_1);
-    enc.set_optimized_huffman_tables(true);
+    enc.set_optimized_huffman_tables(small);
     if let Some(icc) = icc {
         enc.add_icc_profile(icc).map_err(|e| e.to_string())?;
     }

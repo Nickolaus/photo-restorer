@@ -12,11 +12,12 @@
 
 use crate::util::{lock, now, try_lock};
 use serde_json::{Value, json};
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 pub fn lock_file(work_dir: &Path) -> PathBuf {
     work_dir.join("run.lock")
@@ -34,14 +35,31 @@ pub fn events_file(work_dir: &Path) -> PathBuf {
     work_dir.join("run.events.jsonl")
 }
 
+/// Is a process at work that holds this lock? Any number of programs can look at the same time. But
+/// the look shares the lock for a moment, so a process that wants to start tries again, see
+/// [`lock_cache`].
+pub fn is_held(lock_file: &Path) -> bool {
+    let look = |f: File| matches!(f.try_lock_shared(), Err(TryLockError::WouldBlock));
+    File::open(lock_file).is_ok_and(look)
+}
+
+/// A request to stop that was not yet answered.
+pub fn stop_requested(work_dir: &Path) -> bool {
+    stop_file(work_dir).exists()
+}
+
 /// Keep every other `phr` out of this cache and of the results made from it, until the file is
 /// dropped or the process ends.
 pub fn lock_cache(work_dir: &Path) -> Result<File, String> {
     std::fs::create_dir_all(work_dir).map_err(|e| format!("{}: {e}", work_dir.display()))?;
-    lock(
-        &lock_file(work_dir),
-        "another phr is working with these pictures",
-    )
+    let busy = "another phr is working with these pictures";
+    for _ in 0..5 {
+        if let Ok(file) = lock(&lock_file(work_dir), busy) {
+            return Ok(file);
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    lock(&lock_file(work_dir), busy)
 }
 
 /// Wait until no run starts in `work_dir` and no request to stop is made, and prevent both until the
@@ -110,7 +128,7 @@ pub fn forget_stop(work_dir: &Path) -> Result<(), String> {
 
 /// Is `cancel` set? A request to stop sets it.
 pub(crate) fn cancelled(cancel: &AtomicBool, work_dir: &Path) -> bool {
-    if !cancel.load(Ordering::Relaxed) && stop_file(work_dir).exists() {
+    if !cancel.load(Ordering::Relaxed) && stop_requested(work_dir) {
         cancel.store(true, Ordering::Relaxed);
     }
     cancel.load(Ordering::Relaxed)
@@ -180,13 +198,30 @@ mod tests {
             });
             assert!(stopping.unwrap().join().unwrap().unwrap());
             assert!(stop_file(work).exists());
-            drop(run.unwrap());
+            // not only dropped: on Linux a process that another test starts has a copy for a moment
+            let run = run.unwrap();
+            run._active.unlock().unwrap();
+            run._lock.unlock().unwrap();
         });
         assert!(!stop(work).unwrap());
         assert!(!stop(&work.join("none")).unwrap() && !work.join("none").exists());
         // `phr clean` and `phr review` do not listen
         let _lock = lock_cache(work).unwrap();
         assert!(!stop(work).unwrap());
+    }
+
+    #[test]
+    fn looking_at_a_lock_does_not_hold_it() {
+        let t = tempfile::tempdir().unwrap();
+        let path = lock_file(t.path());
+        assert!(!is_held(&path) && !path.exists());
+        std::fs::write(&path, "").unwrap();
+        let other = File::open(&path).unwrap();
+        other.try_lock_shared().unwrap(); // another program looks as well
+        assert!(!is_held(&path));
+        drop(other);
+        let _lock = lock_cache(t.path()).unwrap();
+        assert!(is_held(&path));
     }
 
     #[test]

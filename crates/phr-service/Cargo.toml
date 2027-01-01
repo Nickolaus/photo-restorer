@@ -1,0 +1,23 @@
+[package]
+name = "phr-service"
+description = "What a user interface can do with a set: show its pictures, start and stop runs, follow them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+phr-app.workspace = true
+phr-core.workspace = true
+phr-imaging.workspace = true
+phr-io.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

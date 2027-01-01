@@ -6,6 +6,7 @@
 
 pub mod atomic;
 pub mod decode;
+pub mod display;
 pub mod encode;
 pub mod exiftool;
 pub mod hash;

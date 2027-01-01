@@ -43,7 +43,10 @@ fn checked_pixels(w: u32, h: u32) -> std::result::Result<u64, String> {
     Ok(pixels)
 }
 
-pub fn decode_bytes(bytes: &[u8]) -> std::result::Result<(Rgb32, ImageInfo), String> {
+/// The decoded picture, upright, with what is known about the file (without the bit depth).
+pub(crate) fn decode_dynamic(
+    bytes: &[u8],
+) -> std::result::Result<(DynamicImage, ImageInfo), String> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
@@ -65,6 +68,16 @@ pub fn decode_bytes(bytes: &[u8]) -> std::result::Result<(Rgb32, ImageInfo), Str
     if let Some(o) = orientation {
         img.apply_orientation(o);
     }
+    let info = ImageInfo {
+        icc_profile: icc,
+        warnings,
+        ..ImageInfo::default()
+    };
+    Ok((img, info))
+}
+
+pub fn decode_bytes(bytes: &[u8]) -> std::result::Result<(Rgb32, ImageInfo), String> {
+    let (img, mut info) = decode_dynamic(bytes)?;
     let (w, h) = (img.width() as usize, img.height() as usize);
     let (data, depth): (Vec<f32>, u8) = match &img {
         DynamicImage::ImageLuma8(_)
@@ -97,14 +110,8 @@ pub fn decode_bytes(bytes: &[u8]) -> std::result::Result<(Rgb32, ImageInfo), Str
         ),
     };
     let rgb = Rgb32::from_vec(w, h, data).ok_or("size mismatch")?;
-    Ok((
-        rgb,
-        ImageInfo {
-            bit_depth: depth,
-            icc_profile: icc,
-            warnings,
-        },
-    ))
+    info.bit_depth = depth;
+    Ok((rgb, info))
 }
 
 /// The decoder fills the missing part of a cut-off JPEG with gray and reports no error. A complete
@@ -137,7 +144,7 @@ fn jpeg_is_cut_off(b: &[u8]) -> bool {
 
 /// Decoded pixels are always RGB, so the profile of a gray or CMYK file does not describe them.
 /// ICC header: color space at byte 16, signature "acsp" at byte 36.
-fn is_rgb_profile(b: &[u8]) -> bool {
+pub(crate) fn is_rgb_profile(b: &[u8]) -> bool {
     b.len() > 128 && &b[16..20] == b"RGB " && &b[36..40] == b"acsp"
 }
 

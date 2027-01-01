@@ -1012,6 +1012,7 @@ dependencies = [
  "phr-imaging",
  "phr-infer",
  "phr-io",
+ "phr-service",
  "serde",
  "serde_json",
  "tempfile",
@@ -1062,11 +1063,26 @@ dependencies = [
  "flate2",
  "image",
  "jpeg-encoder",
+ "moxcms",
  "phr-imaging",
  "rayon",
  "sha2",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "phr-service"
+version = "0.2.0"
+dependencies = [
+ "phr-app",
+ "phr-core",
+ "phr-imaging",
+ "phr-io",
+ "rayon",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
