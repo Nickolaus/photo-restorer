@@ -6,6 +6,8 @@ rust = { version = "1.100", components = "clippy,rustfmt", profile = "minimal" }
 # only for the scripts in mise-tasks/
 python = "3.12"
 uv = "0.14"
+# builds the pages of the desktop app in ui/
+node = "24"
 
 # copies the metadata of the original; checksums: https://exiftool.org/checksums.txt
 [tools."http:exiftool"]
@@ -109,10 +111,50 @@ run = "cargo run -q --release -p phr-app --example eval_border -- testdata/smear
 description = "Process your own test slides and compare all values with the saved ones (setup: see eval_real.rs)"
 run = "cargo run -q --release -p phr-app --example eval_real --"
 
+# --- desktop app, see "Changing the desktop app" in AGENTS.md
+
+[tasks.ui-install]
+description = "Install the packages of ui/"
+dir = "ui"
+run = "npm ci --no-audit --no-fund"
+sources = ["package.json", "package-lock.json"]
+outputs = ["node_modules/.package-lock.json"]
+
+[tasks.ui-build]
+description = "Build the pages of the desktop app, in all languages"
+depends = ["ui-install"]
+dir = "ui"
+run = "npm run -s build"
+
+[tasks.app]
+description = "Build and open the desktop app"
+depends = ["build", "ui-build"]
+run = "cargo run -q --release -p phr-desktop --features custom-protocol"
+
+[tasks.ui-e2e]
+description = "Test the built pages in a browser (the first time: npx playwright install chromium, in ui/)"
+depends = ["ui-build"]
+dir = "ui"
+run = "npm run -s e2e"
+
+[tasks.ui-i18n]
+description = "Collect the texts of the pages in ui/src/locale/messages.xlf, to translate the new ones"
+depends = ["ui-install"]
+dir = "ui"
+run = "npm run -s i18n"
+
+# --- check a change
+
 [tasks.test]
 description = "Run the test suite"
-run = "cargo test -q --release --workspace"
+depends = ["ui-install"]
+run = ["cargo test -q --release --workspace", "npm --prefix ui run -s test"]
 
 [tasks.lint]
-description = "Formatting and clippy (warnings are errors)"
-run = ["cargo fmt --all --check", "cargo clippy -q --workspace --all-targets -- -D warnings"]
+description = "Formatting, clippy and ESLint (warnings are errors)"
+depends = ["ui-install"]
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy -q --workspace --all-targets -- -D warnings",
+  "npm --prefix ui run -s lint",
+]

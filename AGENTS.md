@@ -52,4 +52,20 @@ Boundaries:
   https://exiftool.org/checksums.txt.
 - ONNX Runtime, the CUDA packages (`crates/phr-app/src/runtime.rs`) and `ort` in `Cargo.toml` belong
   together: upgrade them in one change.
-- Done means that `mise run test` and `mise run lint` pass.
+- Done means that `mise run test` and `mise run lint` pass, and `mise run ui-e2e` after a change in
+  `ui/`.
+
+## Changing the desktop app
+
+`ui/` holds the Angular pages, `crates/phr-desktop` the window and the commands they call,
+`crates/phr-service` all rules. A rule never goes into the pages or the window.
+
+- Follow https://angular.dev/assets/context/best-practices.md.
+- Only `src/app/set/backend.ts` calls the program, so that a browser version can replace it.
+- Angular Material owns controls, colors and fonts: change them in `src/styles.scss`. Tailwind arranges
+  our own elements, never `mat-*` elements, and only has the colors of `src/tailwind.css`.
+- Surfaces stay neutral gray: a tinted one changes how a photo beside it looks.
+- Pictures reach the page converted to sRGB (`crates/phr-io/src/display.rs`).
+- Mark every text with `i18n` or `$localize`. After a change run `mise run ui-i18n`, take the new texts
+  over into `src/locale/messages.de.xlf` and delete `messages.xlf`. A missing text fails the build.
+- Lists never move by themselves, and every action works with the keyboard.

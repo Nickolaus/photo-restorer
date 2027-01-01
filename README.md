@@ -30,7 +30,7 @@ gets a before/after sheet, so you can judge the result and adjust it.
 In the folder of this repository:
 
 ```text
-mise trust && mise install     # Rust, ExifTool, Python, uv
+mise trust && mise install     # Rust, ExifTool, Python, uv, Node.js
 mise run setup                 # builds phr, downloads the GPU runtime and the models, checks all
 mise run warmup                # optional: a few minutes now instead of at the first run
 ```
@@ -100,6 +100,15 @@ longer than that, finish it next to the inbox and then move it in.
 A different picture with a name that is already used becomes `name_2`. The same picture again gets a
 new result only if the settings have changed or the old result was deleted.
 
+## Desktop app
+
+The app is in development. It opens a set that has a `config.toml` with an `input_dir`, starts and stops
+its runs, and compares before and after. Inboxes cannot be opened yet.
+
+`mise run app` builds and opens it. A run goes on when the window is closed, and the app finds it again.
+On Linux, building needs the
+[system packages of Tauri](https://v2.tauri.app/start/prerequisites/#linux).
+
 ## Commands
 
 `target/release/phr --help` describes all commands and the exit codes, `mise tasks` lists the tasks.
@@ -128,6 +137,8 @@ Another config is chosen with `-c <file>` or, for the tasks too, the variable `P
 | `phr-infer` | ONNX Runtime and the models |
 | `phr-app` | pipeline, cache, review sheets, inbox, downloads |
 | `phr-cli` | the `phr` program |
+| `phr-service` | what a user interface can do with a set |
+| `phr-desktop` | the window of the desktop app; its pages are in `ui/` |
 
 Each step is described at the top of its module in
 [crates/phr-core/src/steps](crates/phr-core/src/steps). `mise run test` and `mise run lint` check a

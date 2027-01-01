@@ -10,10 +10,10 @@ models/*
 
 # personal config, run artefacts and private slides
 config.toml
-work/
-output/
-review/
-manifest/
+/work/
+/output/
+/review/
+/manifest/
 testdata/*
 *.tmp
 

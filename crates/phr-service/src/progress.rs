@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 pub struct RunState {
     /// a process is at work
     pub active: bool,
+    /// it has not told anything about its pictures yet
+    pub starting: bool,
     /// it was asked to stop
     pub stopping: bool,
     pub started: Option<String>,
@@ -87,6 +89,9 @@ impl Follower {
 
     /// Read what is new. Returns the ids of the pictures that got through.
     pub fn poll(&mut self) -> Vec<String> {
+        // until the event `run` is read, the others are those of the run before
+        self.state.starting |= !self.state.active;
+        let first = self.head.is_empty();
         // before the file: a run that ends in between has then written everything
         let mut active = is_held(&lock_file(&self.work_dir));
         let done = self.read().unwrap_or_default();
@@ -96,6 +101,10 @@ impl Follower {
         self.state.stopping = active && stop_requested(&self.work_dir);
         if !active {
             self.state.working_on.clear();
+            self.state.starting = false;
+        } else if first && self.state.ended {
+            // opened while a new run has the lock, but not its own events yet
+            self.state.starting = true;
         }
         done
     }
@@ -106,7 +115,10 @@ impl Follower {
         if self.head.is_empty() || file.read_exact(&mut head).is_err() || head != self.head {
             self.head.clear();
             self.offset = 0;
-            self.state = RunState::default();
+            self.state = RunState {
+                starting: true,
+                ..RunState::default()
+            };
         }
         file.seek(SeekFrom::Start(self.offset))?;
         let mut new = Vec::new();
@@ -173,11 +185,22 @@ mod tests {
         assert!(f.state.ended && f.state.interrupted && !f.state.active);
 
         // another run, whose file is even longer
+        let lock = phr_app::control::lock_cache(t.path()).unwrap();
+        f.poll();
+        assert!(f.state.active && f.state.starting);
+        let mut opened_now = Follower::new(t.path());
+        opened_now.poll();
+        assert!(opened_now.state.active && opened_now.state.starting);
         std::fs::remove_file(events_file(t.path())).unwrap();
+        f.poll();
+        assert!(f.state.starting);
         append(t.path(), &RUN.replace("T1", "T2"));
         append(t.path(), &format!("\n{}", "{\"event\":\"x\"}\n".repeat(50)));
         f.poll();
         assert_eq!(f.state.started.as_deref(), Some("T2"));
-        assert!(!f.state.ended && f.state.settled == 0);
+        assert!(!f.state.ended && f.state.settled == 0 && !f.state.starting);
+        f.poll();
+        assert!(f.state.active && !f.state.starting);
+        lock.unlock().unwrap();
     }
 }

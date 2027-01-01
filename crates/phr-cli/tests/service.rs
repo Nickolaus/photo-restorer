@@ -94,6 +94,15 @@ fn a_run_goes_on_without_the_interface_and_is_found_again() {
         );
     }
     assert!(again.tile("../config", Side::Before, 0, 0, 0).is_err());
+    let version = c.pictures[0].version.as_deref().unwrap();
+    assert!(again.is_settled(id, version) && !again.is_settled(id, "older"));
+    // another program starts a run; nobody has asked for changes since
+    let lock = phr_app::control::lock_cache(&t.path().join("work")).unwrap();
+    assert!(!again.is_settled(id, version));
+    lock.unlock().unwrap();
+    // it was killed while it replaced the files
+    std::fs::remove_file(t.path().join("work").join(id).join("finish.json")).unwrap();
+    assert!(!again.is_settled(id, version));
 }
 
 #[test]
@@ -112,6 +121,7 @@ fn a_run_that_just_started_can_be_stopped() {
     let set = set(t.path(), 24);
     set.start_run().unwrap();
     assert!(set.start_run().unwrap_err().contains("already"));
+    assert!(set.changes(0).run.active);
     set.stop_run().unwrap();
     let c = wait(&set, "end", |c| c.run.ended && !c.run.active);
     assert!(c.run.interrupted && c.run.settled < 24, "{:?}", c.run);

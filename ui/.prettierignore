@@ -1,0 +1,6 @@
+dist
+.angular
+playwright-report
+test-results
+src/locale
+package-lock.json

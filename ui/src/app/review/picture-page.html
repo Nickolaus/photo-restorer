@@ -1,0 +1,98 @@
+<div
+  class="flex flex-wrap items-center gap-x-4 gap-y-2 border-0 border-b border-solid border-line px-4 py-2"
+>
+  <a matButton routerLink="/review" i18n>Back to the list</a>
+  <mat-button-toggle-group
+    hideSingleSelectionIndicator
+    aria-label="How to compare"
+    i18n-aria-label
+    [value]="mode()"
+    (change)="mode.set($event.value)"
+  >
+    <mat-button-toggle value="slider" i18n>Slider</mat-button-toggle>
+    <mat-button-toggle value="side" i18n>Side by side</mat-button-toggle>
+    <mat-button-toggle value="flip" i18n>Flip</mat-button-toggle>
+  </mat-button-toggle-group>
+
+  @switch (mode()) {
+    @case ('slider') {
+      <div class="flex">
+        <button matButton (click)="split.set(100)" i18n>Before</button>
+        <button matButton (click)="split.set(50)" i18n>Half</button>
+        <button matButton (click)="split.set(0)" i18n>After</button>
+      </div>
+    }
+    @case ('flip') {
+      <button matButton="tonal" (click)="flip()">
+        @if (side() === 'after') {
+          <ng-container i18n>Show before</ng-container>
+        } @else {
+          <ng-container i18n>Show after</ng-container>
+        }
+      </button>
+    }
+  }
+
+  <div class="ml-auto flex items-center">
+    <button matIconButton aria-label="Smaller" i18n-aria-label (click)="zoomBy(1 / 1.5)">
+      <mat-icon svgIcon="remove" />
+    </button>
+    <output class="w-14 text-center tabular-nums" aria-label="Size" i18n-aria-label
+      >{{ percent() }} %</output
+    >
+    <button matIconButton aria-label="Larger" i18n-aria-label (click)="zoomBy(1.5)">
+      <mat-icon svgIcon="add" />
+    </button>
+    <button matButton (click)="fit()" i18n>Fit</button>
+    <button matButton (click)="fullSize()">100 %</button>
+  </div>
+</div>
+
+@if (picture(); as p) {
+  @if (detail.hasValue() && detail.value().id === p.id) {
+    <phr-compare-viewer
+      class="min-h-0 flex-1"
+      [picture]="p"
+      [detail]="detail.value().detail"
+      [mode]="mode()"
+      [side]="side()"
+      [(split)]="split"
+    />
+  } @else {
+    <div class="grid min-h-0 flex-1 place-items-center bg-black p-6">
+      @if (p.error ?? detail.error()?.message; as error) {
+        <p class="text-error">{{ error }}</p>
+      }
+    </div>
+  }
+  <footer class="flex items-center gap-3 px-4 py-2">
+    <button
+      matIconButton
+      aria-label="Previous picture"
+      i18n-aria-label
+      [disabled]="index() < 1"
+      (click)="step(-1)"
+    >
+      <mat-icon svgIcon="back" />
+    </button>
+    <button
+      matIconButton
+      aria-label="Next picture"
+      i18n-aria-label
+      [disabled]="index() + 1 >= store.list().length"
+      (click)="step(1)"
+    >
+      <mat-icon svgIcon="next" />
+    </button>
+    <span class="whitespace-nowrap tabular-nums"
+      >{{ index() + 1 }} / {{ store.list().length }}</span
+    >
+    <h2 class="max-w-1/2 shrink-0 truncate" style="font: var(--mat-sys-title-small)">
+      {{ p.path }}
+    </h2>
+    @if (p.warnings.length) {
+      <span class="truncate text-muted">{{ p.warnings.join(' · ') }}</span>
+    }
+    <phr-new-results class="ml-auto shrink-0" />
+  </footer>
+}

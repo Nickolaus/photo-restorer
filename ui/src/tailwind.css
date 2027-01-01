@@ -1,0 +1,24 @@
+/* Tailwind arranges our own elements. Material owns all controls, colors and fonts: see AGENTS.md.
+   Without preflight.css, which misaligns icons in Material buttons. */
+@layer theme, utilities;
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
+@theme {
+  --color-*: initial;
+  --font-*: initial;
+  /* around pictures, and lines on top of them */
+  --color-black: #000;
+  --color-white: #fff;
+}
+
+@theme inline {
+  --color-surface: var(--mat-sys-surface);
+  --color-surface-low: var(--mat-sys-surface-container-low);
+  --color-surface-high: var(--mat-sys-surface-container-high);
+  --color-text: var(--mat-sys-on-surface);
+  --color-muted: var(--mat-sys-on-surface-variant);
+  --color-line: var(--mat-sys-outline-variant);
+  --color-error: var(--mat-sys-error);
+  --color-accent: var(--mat-sys-primary);
+}

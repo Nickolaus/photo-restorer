@@ -1,0 +1,269 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<xliff version="2.0" xmlns="urn:oasis:names:tc:xliff:document:2.0" srcLang="en" trgLang="de">
+  <file id="ngi18n" original="ng.template">
+    <unit id="6391730540902360852">
+      <segment state="translated">
+        <source> Open another set </source>
+        <target> Anderes Set öffnen </target>
+      </segment>
+    </unit>
+    <unit id="6226760737652215693">
+      <segment state="translated">
+        <source> The picture cannot be read. Check that its files are still there. </source>
+        <target> Das Bild kann nicht gelesen werden. Prüfe, ob seine Dateien noch da sind. </target>
+      </segment>
+    </unit>
+    <unit id="1218334388194408974">
+      <segment state="translated">
+        <source>Before</source>
+        <target>Vorher</target>
+      </segment>
+    </unit>
+    <unit id="6371576811194810854">
+      <segment state="translated">
+        <source>After</source>
+        <target>Nachher</target>
+      </segment>
+    </unit>
+    <unit id="3121138997159960450">
+      <segment state="translated">
+        <source>Before and after of <ph id="0" equiv="path" disp="this.picture().path"/></source>
+        <target>Vorher und nachher von <ph id="0" equiv="path" disp="this.picture().path"/></target>
+      </segment>
+    </unit>
+    <unit id="5749914397861216225">
+      <segment state="translated">
+        <source>Line between before and after</source>
+        <target>Linie zwischen vorher und nachher</target>
+      </segment>
+    </unit>
+    <unit id="7652817848723612639">
+      <segment state="translated">
+        <source> <ph id="0" equiv="ICU" disp="{count, plural, =1 {1 new picture} other {{{ count }} new pictures}}" subFlows="307584835395843050"/> – Load </source>
+        <target> <ph id="0" equiv="ICU" disp="{count, plural, =1 {1 new picture} other {{{ count }} new pictures}}" subFlows="307584835395843050"/> – Laden </target>
+      </segment>
+    </unit>
+    <unit id="2244053789626447078">
+      <segment state="translated">
+        <source>{VAR_PLURAL, plural, =1 {1 new picture} other {<ph id="0" equiv="INTERPOLATION"/> new pictures}}</source>
+        <target>{VAR_PLURAL, plural, =1 {1 neues Bild} other {<ph id="0" equiv="INTERPOLATION"/> neue Bilder}}</target>
+      </segment>
+    </unit>
+    <unit id="8856905278208146821">
+      <segment state="translated">
+        <source> <ph id="0" equiv="ICU" disp="{store.list().length, plural, =1 {1 picture} other {{{ store.list().length }} pictures}}" subFlows="8947495599088027898"/> </source>
+        <target> <ph id="0" equiv="ICU" disp="{store.list().length, plural, =1 {1 picture} other {{{ store.list().length }} pictures}}" subFlows="8947495599088027898"/> </target>
+      </segment>
+    </unit>
+    <unit id="4563894479890927392">
+      <segment state="translated">
+        <source>{VAR_PLURAL, plural, =1 {1 picture} other {<ph id="0" equiv="INTERPOLATION"/> pictures}}</source>
+        <target>{VAR_PLURAL, plural, =1 {1 Bild} other {<ph id="0" equiv="INTERPOLATION"/> Bilder}}</target>
+      </segment>
+    </unit>
+    <unit id="2977636378219052362">
+      <segment state="translated">
+        <source>Pictures</source>
+        <target>Bilder</target>
+      </segment>
+    </unit>
+    <unit id="638156414972078855">
+      <segment state="translated">
+        <source> No results yet. Start with Restore: pictures appear here as soon as they are finished. </source>
+        <target> Noch keine Ergebnisse. Starte mit „Restaurieren“: Bilder erscheinen hier, sobald sie fertig sind. </target>
+      </segment>
+    </unit>
+    <unit id="5065828448258641812">
+      <segment state="translated">
+        <source>Back to the list</source>
+        <target>Zurück zur Liste</target>
+      </segment>
+    </unit>
+    <unit id="5000018679805589988">
+      <segment state="translated">
+        <source>How to compare</source>
+        <target>Art des Vergleichs</target>
+      </segment>
+    </unit>
+    <unit id="6613897755697953443">
+      <segment state="translated">
+        <source>Slider</source>
+        <target>Schieber</target>
+      </segment>
+    </unit>
+    <unit id="1746074439662851135">
+      <segment state="translated">
+        <source>Side by side</source>
+        <target>Nebeneinander</target>
+      </segment>
+    </unit>
+    <unit id="7974748041091660034">
+      <segment state="translated">
+        <source>Flip</source>
+        <target>Umschalten</target>
+      </segment>
+    </unit>
+    <unit id="6596014368803471493">
+      <segment state="translated">
+        <source>Half</source>
+        <target>Hälfte</target>
+      </segment>
+    </unit>
+    <unit id="1762512218639345513">
+      <segment state="translated">
+        <source>Show before</source>
+        <target>Vorher zeigen</target>
+      </segment>
+    </unit>
+    <unit id="5810098751236949082">
+      <segment state="translated">
+        <source>Show after</source>
+        <target>Nachher zeigen</target>
+      </segment>
+    </unit>
+    <unit id="7774873943331135334">
+      <segment state="translated">
+        <source>Smaller</source>
+        <target>Kleiner</target>
+      </segment>
+    </unit>
+    <unit id="4745733559103169147">
+      <segment state="translated">
+        <source>Larger</source>
+        <target>Größer</target>
+      </segment>
+    </unit>
+    <unit id="3369331556227169824">
+      <segment state="translated">
+        <source>Fit</source>
+        <target>Einpassen</target>
+      </segment>
+    </unit>
+    <unit id="1504835261176905216">
+      <segment state="translated">
+        <source>Previous picture</source>
+        <target>Voriges Bild</target>
+      </segment>
+    </unit>
+    <unit id="4684524528157246019">
+      <segment state="translated">
+        <source>Next picture</source>
+        <target>Nächstes Bild</target>
+      </segment>
+    </unit>
+    <unit id="2562934235860554366">
+      <segment state="translated">
+        <source>Open large</source>
+        <target>Groß öffnen</target>
+      </segment>
+    </unit>
+    <unit id="3977566815859633481">
+      <segment state="translated">
+        <source>Open large: <ph id="0" equiv="path" disp="this.picture().path"/></source>
+        <target>Groß öffnen: <ph id="0" equiv="path" disp="this.picture().path"/></target>
+      </segment>
+    </unit>
+    <unit id="8686089943579279170">
+      <segment state="translated">
+        <source>Progress of the run</source>
+        <target>Fortschritt des Laufs</target>
+      </segment>
+    </unit>
+    <unit id="3133539296286953705">
+      <segment state="translated">
+        <source>Stop</source>
+        <target>Stoppen</target>
+      </segment>
+    </unit>
+    <unit id="6770769801335635194">
+      <segment state="translated">
+        <source>Restore</source>
+        <target>Restaurieren</target>
+      </segment>
+    </unit>
+    <unit id="6191649857091983179">
+      <segment state="translated">
+        <source>Stopping after the pictures in progress</source>
+        <target>Stoppt nach den Bildern in Arbeit</target>
+      </segment>
+    </unit>
+    <unit id="2622324641113512527">
+      <segment state="translated">
+        <source>Restoring</source>
+        <target>Restauriert</target>
+      </segment>
+    </unit>
+    <unit id="1046133103796424330">
+      <segment state="translated">
+        <source>The run could not start: <ph id="0" equiv="problem" disp="problem"/></source>
+        <target>Der Lauf konnte nicht starten: <ph id="0" equiv="problem" disp="problem"/></target>
+      </segment>
+    </unit>
+    <unit id="2930980388327648700">
+      <segment state="translated">
+        <source>Stopped: <ph id="0" equiv="reason" disp="run.stopped"/></source>
+        <target>Gestoppt: <ph id="0" equiv="reason" disp="run.stopped"/></target>
+      </segment>
+    </unit>
+    <unit id="629085781760481013">
+      <segment state="translated">
+        <source>The last run broke off. Finished pictures are kept.</source>
+        <target>Der letzte Lauf ist abgebrochen. Fertige Bilder bleiben erhalten.</target>
+      </segment>
+    </unit>
+    <unit id="3490669371083593840">
+      <segment state="translated">
+        <source><ph id="0" equiv="count" disp="waiting"/> of <ph id="1" equiv="total" disp="this.store.total()"/> pictures wait for a result</source>
+        <target><ph id="0" equiv="count" disp="waiting"/> von <ph id="1" equiv="total" disp="this.store.total()"/> Bildern warten auf ein Ergebnis</target>
+      </segment>
+    </unit>
+    <unit id="3652905684248816417">
+      <segment state="translated">
+        <source>All pictures have a result</source>
+        <target>Alle Bilder haben ein Ergebnis</target>
+      </segment>
+    </unit>
+    <unit id="8307679027029334656">
+      <segment state="translated">
+        <source>Open a set</source>
+        <target>Ein Set öffnen</target>
+      </segment>
+    </unit>
+    <unit id="7199028115010124235">
+      <segment state="translated">
+        <source> Choose the config.toml of a set. Your originals are only read, never changed. </source>
+        <target> Wähle die config.toml eines Sets. Deine Originale werden nur gelesen, nie verändert. </target>
+      </segment>
+    </unit>
+    <unit id="5268456909465940181">
+      <segment state="translated">
+        <source> Choose config.toml </source>
+        <target> config.toml wählen </target>
+      </segment>
+    </unit>
+    <unit id="45739481977493163">
+      <segment state="translated">
+        <source>Size</source>
+        <target>Größe</target>
+      </segment>
+    </unit>
+    <unit id="7985783899989869312">
+      <segment state="translated">
+        <source>Warnings</source>
+        <target>Warnungen</target>
+      </segment>
+    </unit>
+    <unit id="4226737780093580040">
+      <segment state="translated">
+        <source>Waits for a new result</source>
+        <target>Wartet auf ein neues Ergebnis</target>
+      </segment>
+    </unit>
+    <unit id="6648576413097771860">
+      <segment state="translated">
+        <source>Starting</source>
+        <target>Startet</target>
+      </segment>
+    </unit>
+  </file>
+</xliff>

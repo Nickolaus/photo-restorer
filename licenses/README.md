@@ -10,6 +10,7 @@ photo-restorer itself: see `LICENSE` in the folder above.
 | Alignment of faces follows facexlib | MIT, `facexlib.txt` | https://github.com/xinntao/facexlib |
 | sRGB color profile from Compact ICC Profiles | CC0-1.0 | https://github.com/saucecontrol/Compact-ICC-Profiles |
 | Several image operations follow OpenCV | Apache-2.0, `opencv.txt` | https://github.com/opencv/opencv |
+| Icons of the desktop app, from Material Symbols | Apache-2.0, `material-symbols.txt` | https://github.com/google/material-design-icons |
 
 The portable folder made by `mise run dist` also holds the licenses of the Rust crates
 (`rust-crates.txt`) and of the Rust standard library (`rust-library.html`) that are part of `phr`.

@@ -1,0 +1,75 @@
+@use '@angular/material' as mat;
+
+// Neutral gray surfaces: a tinted one beside a photo changes how its colors look.
+html {
+  color-scheme: dark;
+  @include mat.theme(
+    (
+      color: (
+        primary: mat.$azure-palette,
+        theme-type: dark,
+      ),
+      typography: (
+        plain-family: 'system-ui, sans-serif',
+        brand-family: 'system-ui, sans-serif',
+      ),
+      density: -1,
+    )
+  );
+  @include mat.theme-overrides(
+    (
+      background: #1b1b1b,
+      surface: #1b1b1b,
+      surface-container-lowest: #141414,
+      surface-container-low: #212121,
+      surface-container: #262626,
+      surface-container-high: #2e2e2e,
+      surface-container-highest: #383838,
+      on-surface: #e6e6e6,
+      on-surface-variant: #c2c2c2,
+      outline: #8f8f8f,
+      outline-variant: #474747,
+    )
+  );
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  height: 100dvh;
+  background: var(--mat-sys-surface);
+  color: var(--mat-sys-on-surface);
+  font: var(--mat-sys-body-medium);
+}
+
+/* names on a picture: readable on every photo, and without a tint */
+.tag {
+  background: rgb(0 0 0 / 0.7);
+  color: #fff;
+}
+
+/* The arrow keys move the large picture. An outline would be cut off or lie behind it. */
+.openseadragon-canvas:focus-visible {
+  outline: none;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border: 3px solid var(--mat-sys-primary);
+    pointer-events: none;
+  }
+}
+
+h1,
+h2,
+p,
+ul {
+  margin: 0;
+}

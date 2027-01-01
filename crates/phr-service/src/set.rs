@@ -5,6 +5,7 @@ use crate::progress::{Follower, RunState};
 use crate::runner::{self, Started};
 use phr_app::control;
 use phr_app::items::{Item, discover};
+use phr_app::util::read_json;
 use phr_core::config::Config;
 use serde::Serialize;
 use serde_json::Value;
@@ -90,7 +91,7 @@ pub struct Set {
 }
 
 fn manifest(cfg: &Config, id: &str) -> Option<Value> {
-    phr_app::util::read_json(&cfg.manifest_dir.join(format!("{id}.json")))
+    read_json(&cfg.manifest_dir.join(format!("{id}.json")))
 }
 
 /// Where an open set looks for everything.
@@ -200,12 +201,24 @@ impl Set {
         if !ix.run.state.active && (was_active || before != ix.run.state.started) {
             ix.judge_again(&self.cfg);
         }
+        // the events are still those of the run before
+        let state = &ix.run.state;
+        let starting = state.starting || (self.started.is_alive() && !state.active);
+        let run = match starting {
+            true => RunState {
+                active: true,
+                starting: true,
+                stopping: state.stopping,
+                ..RunState::default()
+            },
+            false => state.clone(),
+        };
         let changed = ix.pictures.iter().filter(|p| p.revision > since);
         Changes {
             revision: ix.revision,
             pictures: changed.cloned().collect(),
-            broken_off: ix.run.state.broken_off(),
-            run: ix.run.state.clone(),
+            broken_off: !starting && state.broken_off(),
+            run,
             problem: self.started.problem(),
         }
     }
@@ -316,6 +329,18 @@ impl Set {
             side,
         };
         self.display.tile(&key, shown.files(side), level, x, y)
+    }
+
+    /// Did the files of the picture that were just read belong to the result `version`? A run replaces
+    /// them before it names the new result, and it may have been started a moment ago outside.
+    pub fn is_settled(&self, id: &str, version: &str) -> bool {
+        let cfg = &self.cfg;
+        // gone before the files are replaced, also if the run is killed then
+        let finish = || read_json::<Value>(&cfg.work_dir.join(id).join("finish.json"));
+        let known = self.index.lock().expect("poisoned").by_id.contains_key(id);
+        known
+            && !control::is_held(&control::lock_file(&cfg.work_dir))
+            && finish().is_some_and(|f| f["key"] == version)
     }
 
     /// A small picture for lists: at most 512 pixels wide and high.
