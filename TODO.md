@@ -3,7 +3,6 @@
 Remove an item in the commit that does it. Test slides stay private, here too: see
 [AGENTS.md](AGENTS.md).
 
-Order: the archive format, then the rest.
 Upscaling comes last. The settings were tuned on slides of few boxes from one scanner, so check
 every tuned value on other boxes and scanners before trusting it.
 
@@ -90,8 +89,6 @@ YuNet stays in any case: it protects faces from the dust step.
 - **Review:** no order by risk (warnings, large exposure change, deep trims, strong cast) and no command
   that adds an override for a picture.
 - **Progress:** no remaining time, no log file per run, and the manifests are only written at the end.
-- **Archive format:** a 16-bit TIFF of an 8-bit JPEG takes about 20 times the space of
-  a JPEG result. Decide between JPEG only, TIFF for selected pictures, and JPEG XL.
 - **Black-and-white and toned pictures:** the gray balance removes an intended sepia tone. There is no
   detection, no gray output and no setting that keeps the tone.
 - **Duplicates and orientation:** nothing finds a slide that was scanned twice, sideways or mirrored.

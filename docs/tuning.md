@@ -22,6 +22,25 @@ the name it has in `05_originals`.
 
 If several overrides match, they apply in order. `phr run` warns about one that matches nothing.
 
+## TIFF or JPEG (`[steps.export]`)
+
+A 16-bit TIFF takes about 20 times the space of the JPEG. It is lossless and leaves room for strong
+edits, but holds no more detail of the slide than an 8-bit original. For a large set of JPEG scans, set
+`tiff16 = false` and switch the TIFF on for the pictures that matter most, and for TIFF originals:
+
+```toml
+[[overrides]]
+match = "Box 07/0012.jpg"
+steps = { export = { tiff16 = true } }
+
+[[overrides]]
+match = "*.tif*"               # .tif and .tiff
+steps = { export = { tiff16 = true } }
+```
+
+Choose them before `phr clean --yes`: until then, dust removal and denoising come from the cache.
+Switching a format off does not delete files that are already there.
+
 ## Dust and scratches (`[steps.dust]`)
 
 The review sheet shows in red what is replaced.

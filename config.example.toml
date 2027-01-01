@@ -119,7 +119,7 @@ max_faces = 20
 detect_max_edge = 2048
 
 [steps.export]
-tiff16 = true
+tiff16 = true                      # about 20 times the size of the JPEG, see docs/tuning.md
 jpeg = true
 jpeg_quality = 92
 copy_metadata = true               # EXIF/XMP/IPTC from the original (needs exiftool)
@@ -132,6 +132,9 @@ preserve_structure = true
 # [[overrides]]
 # match = "Box 12/Wedding*"
 # steps = { faces = { enabled = true } }
+# [[overrides]]
+# match = "*.tif*"                 # with tiff16 = false above: a TIFF only for TIFF originals
+# steps = { export = { tiff16 = true } }
 
 [review]
 per_sheet = 12
