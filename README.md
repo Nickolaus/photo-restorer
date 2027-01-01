@@ -114,7 +114,8 @@ Another config is chosen with `-c <file>` or, for the tasks too, the variable `P
 - Dust on strongly textured areas such as foliage, hair or wood is left alone on purpose.
 - The color correction cannot tell every intended color from a cast. Check sunsets, candlelight and
   dusk on the review sheets.
-- Do not start `phr run` twice for one config, or `phr clean` during a run: nothing prevents it yet.
+- Two configs with different `work_dir` but the same output folders can run at the same time. Do not do
+  that: only runs that share `work_dir` keep each other out.
 
 ## Development
 

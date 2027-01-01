@@ -1,6 +1,7 @@
 //! Commands that work on images, results and caches.
 
 use crate::{CmdResult, Failure, Select, load, log, out, usage};
+use phr_app::control;
 use phr_app::engine::Engine;
 use phr_app::intake::{self, Intake, Layout, inbox_config};
 use phr_app::items::{Item, discover, select, unused_overrides};
@@ -130,6 +131,7 @@ pub fn run(
     if items.is_empty() {
         return Err(usage("no images selected"));
     }
+    let _lock = control::lock_cache(&cfg.work_dir)?;
     let cancel = cancel_flag();
     let engine = Engine::new(&cfg);
     let opt = RunOptions {
@@ -213,6 +215,7 @@ pub fn status(config: &Path, inbox: bool, as_json: bool, problems: bool) -> CmdR
 }
 
 pub fn review(config: &Path, inbox: bool) -> CmdResult {
+    let inbox = uses_inbox(&load(config)?, inbox);
     let cfg = load_target(config, inbox)?;
     let files = manifests(&cfg.manifest_dir).map_err(|e| e.to_string())?;
     let ids = files.iter().filter_map(|p| p.file_stem()?.to_str());
@@ -221,6 +224,11 @@ pub fn review(config: &Path, inbox: bool) -> CmdResult {
         let dir = cfg.manifest_dir.display();
         return Err(usage(format!("no processed images in {dir}")));
     }
+    // `phr watch` makes its own sheets elsewhere, so it is not in the way
+    let _lock = match inbox {
+        true => None,
+        false => Some(control::lock_cache(&cfg.work_dir)?),
+    };
     // the old sheets are deleted first
     let work = |id: &String| cfg.work_dir.join(id).join("preview_after.jpg");
     let missing = ids.iter().filter(|id| !work(id).is_file()).count();
@@ -255,16 +263,21 @@ pub fn clean(config: &Path, all: bool, yes: bool, inbox: bool) -> CmdResult {
     let original = load(config)?;
     let cfg = load_target(config, inbox)?;
     let work = &cfg.work_dir;
-    // an inbox service at work needs the files
-    let state = match &original.inbox_root {
-        Some(root) if uses_inbox(&original, inbox) => Some(Layout::new(root).state),
-        _ => None,
+    // asked only once: a folder that appears later belongs to a run, and then nothing is locked here
+    let exists = work.is_dir();
+    // a run or an inbox service at work needs the files
+    let _lock = match &original.inbox_root {
+        _ if !yes || !exists => None,
+        Some(root) if uses_inbox(&original, inbox) => Some(lock(
+            &Layout::new(root).lock_file(),
+            "phr watch is running",
+        )?),
+        _ => Some(control::lock_cache(work)?),
     };
-    let _lock = match state.filter(|s| yes && s.is_dir()) {
-        Some(s) => Some(lock(&s.join("intake.lock"), "phr watch is running")?),
-        None => None,
+    let targets = match exists {
+        true => clean_targets(work, all).map_err(|e| e.to_string())?,
+        false => Vec::new(),
     };
-    let targets = clean_targets(work, all).map_err(|e| e.to_string())?;
     let mut size = 0;
     for t in &targets {
         size += size_of(t).map_err(|e| e.to_string())?;

@@ -65,6 +65,11 @@ impl Layout {
         }
     }
 
+    /// Locked while `phr watch` works.
+    pub fn lock_file(&self) -> PathBuf {
+        self.state.join("intake.lock")
+    }
+
     fn folders(&self) -> [&PathBuf; 7] {
         [
             &self.inbox,
@@ -313,13 +318,14 @@ impl Intake<'_> {
     fn open(&self) -> Result<Open, String> {
         let cfg = inbox_config(self.cfg)?;
         let lay = Layout::create(root(self.cfg)?)?;
+        let lock = lock(
+            &lay.lock_file(),
+            "another phr is already working on this inbox",
+        )?;
         Ok(Open {
             cfg,
             skipped: BTreeSet::new(),
-            _lock: lock(
-                &lay.state.join("intake.lock"),
-                "another phr is already working on this inbox",
-            )?,
+            _lock: lock,
             lay,
         })
     }

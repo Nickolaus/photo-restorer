@@ -180,7 +180,8 @@ fn a_run_is_cached_and_leaves_the_originals_alone() {
     assert_eq!((work("checkpoint.tif"), work("gpu.json")), (0, 3));
     std::fs::write(d.join("work/mine.txt"), "x").unwrap();
     ok(d, &["clean", "--all", "--yes"]);
-    assert_eq!(std::fs::read_dir(d.join("work")).unwrap().count(), 1);
+    assert!(d.join("work/mine.txt").is_file());
+    assert_eq!(work("source.json"), 0);
     assert!(d.join("output/Box Ä/a.tif").is_file());
     // the previews are gone: the old sheets are better than none
     fails(d, &["review"], 1, "phr run");
@@ -210,6 +211,25 @@ fn failures_end_with_1_and_conflicts_with_2() {
     std::fs::copy(d.join("in/a.jpg"), d.join("in/a.png")).unwrap();
     fails(d, &["run", "--only", "a.png"], 2, "a.jpg, a.png");
     assert!(phr(d, &["list"]).2.contains("a.jpg, a.png"));
+}
+
+#[test]
+fn only_one_phr_works_with_a_cache() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    slide(&d.join("in/a.jpg"), 0);
+    config(d, "input_dir = \"in\"");
+    ok(d, &["run"]);
+
+    let lock = std::fs::File::open(d.join("work/run.lock")).unwrap();
+    lock.lock().unwrap();
+    for args in [&["run"][..], &["review"], &["clean", "--yes"]] {
+        fails(d, args, 1, "another phr is working");
+    }
+    ok(d, &["clean"]);
+    ok(d, &["status"]);
+    drop(lock);
+    assert_eq!(ok_json(d, &["run"])["ok"], 1);
 }
 
 /// Wait for a file that another process makes.
@@ -257,6 +277,7 @@ fn a_killed_run_keeps_what_was_finished() {
     assert!((2..30).contains(&rows.len()), "{}", rows.len());
     assert!(rows.iter().all(|r| r["status"] == "ok"), "{rows:?}");
 
+    // the lock ended with the process
     let r = ok_json(d, &["run"]);
     assert_eq!(r["ok"], 30);
     assert!(r["cached"]["finish"].as_u64().unwrap() >= rows.len() as u64);

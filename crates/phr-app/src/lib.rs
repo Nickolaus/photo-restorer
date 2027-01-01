@@ -2,6 +2,7 @@
 //! the pipeline, the written results, the review sheets and the inbox service.
 
 mod awake;
+pub mod control;
 pub mod engine;
 pub mod export;
 pub mod intake;
