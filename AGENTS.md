@@ -1,7 +1,8 @@
 # Notes for agents
 
 What the application does and how to set it up: [README.md](README.md). Which setting solves which
-problem: [docs/tuning.md](docs/tuning.md).
+problem: [docs/tuning.md](docs/tuning.md). Terms: [GLOSSARY.md](GLOSSARY.md). Decisions behind the
+planned GUI: [docs/adr](docs/adr).
 
 ## Restoring pictures
 
