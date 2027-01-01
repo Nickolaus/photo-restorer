@@ -60,7 +60,7 @@ mise run sample 20                                  # 20 pictures, spread over t
 
 | Folder | Content |
 |---|---|
-| `output/` | the results as 16-bit TIFF and JPEG, in the same sub-folders as the originals, with their metadata and, if it is a valid RGB one, their color profile |
+| `output/` | the results as 16-bit TIFF and JPEG, in the same sub-folders as the originals, with their metadata and color profile (sRGB if they have no valid RGB one) |
 | `review/` | overview sheets, and per picture: before, after, the removed dust in red, a detail at 100 % |
 | `manifest/` | one JSON file per picture: settings, measured values, warnings |
 | `work/` | cache; `phr clean --all` shows its size, with `--yes` it is deleted |

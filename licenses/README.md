@@ -8,6 +8,7 @@ photo-restorer itself: see `LICENSE` in the folder above.
 | DRUNet model, converted to ONNX here, also in half precision | MIT, `drunet.txt` | https://github.com/cszn/KAIR |
 | YuNet model, changed here to accept any picture size | MIT, `yunet.txt` | https://github.com/opencv/opencv_zoo |
 | Alignment of faces follows facexlib | MIT, `facexlib.txt` | https://github.com/xinntao/facexlib |
+| sRGB color profile from Compact ICC Profiles | CC0-1.0 | https://github.com/saucecontrol/Compact-ICC-Profiles |
 | Several image operations follow OpenCV | Apache-2.0, `opencv.txt` | https://github.com/opencv/opencv |
 
 The portable folder made by `mise run dist` also holds the licenses of the Rust crates

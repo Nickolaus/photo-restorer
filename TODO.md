@@ -95,8 +95,8 @@ YuNet stays in any case: it protects faces from the dust step.
 - **Black-and-white and toned pictures:** the gray balance removes an intended sepia tone. There is no
   detection, no gray output and no setting that keeps the tone.
 - **Duplicates and orientation:** nothing finds a slide that was scanned twice, sideways or mirrored.
-- **Metadata:** results of pictures without a color profile have none either; embed sRGB. Warn if a
-  profile is not sRGB.
+- **Color profiles:** nothing warns if a profile is not sRGB, although every step takes the colors for
+  sRGB.
 
 ## Measuring
 

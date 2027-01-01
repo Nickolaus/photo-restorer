@@ -1,5 +1,5 @@
-//! Write outputs: 16-bit TIFF master + JPEG with the original's ICC profile, metadata copied
-//! with ExifTool.
+//! Write outputs: 16-bit TIFF master + JPEG with the original's ICC profile, or sRGB if it has none,
+//! metadata copied with ExifTool.
 
 use crate::items::Item;
 use crate::util::outside_input;
@@ -9,10 +9,15 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-pub const VERSION: &str = "3";
+pub const VERSION: &str = "4";
+
+/// For originals without a usable profile: every step already takes their colors for sRGB.
+/// From https://github.com/saucecontrol/Compact-ICC-Profiles (CC0).
+const SRGB: &[u8] = include_bytes!("../assets/sRGB-v2-magic.icc");
 
 #[derive(Debug, Serialize)]
 pub struct ExportMetrics {
+    /// the original has a profile, which was kept
     pub icc_profile: bool,
 }
 
@@ -109,11 +114,12 @@ pub fn export(
         outside_input(o, input_dir)?;
         outside_input(o, Some(src))?;
     }
+    let profile = Some(icc.unwrap_or(SRGB));
     for o in &outputs {
         if o.extension().is_some_and(|e| e == "tif") {
-            phr_io::write_tiff16(o, img, icc)?;
+            phr_io::write_tiff16(o, img, profile)?;
         } else {
-            phr_io::write_jpeg(o, img, icc, p.jpeg_quality)?;
+            phr_io::write_jpeg(o, img, profile, p.jpeg_quality)?;
         }
     }
     let mut warnings = Vec::new();
@@ -208,6 +214,28 @@ mod tests {
         assert!(export(&img, &src, Some(&input), &out.join("sub/a"), None, &p).is_err());
         assert_eq!(std::fs::read(&src).unwrap(), b"original");
         assert_eq!(std::fs::read_dir(input.join("sub")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn outputs_have_the_original_profile_or_srgb() {
+        let t = tempfile::tempdir().unwrap();
+        let img = Rgb32::from_fn(64, 64, |x, y| [x as f32 / 63.0, y as f32 / 63.0, 0.5]);
+        let p = ExportParams {
+            copy_metadata: false,
+            ..Default::default()
+        };
+        let mut own = SRGB.to_vec();
+        own[24] ^= 1; // another creation date
+        for (icc, expected) in [(None, SRGB), (Some(&own[..]), &own[..])] {
+            let src = t.path().join("src.jpg");
+            let (outputs, m, _) = export(&img, &src, None, &t.path().join("a"), icc, &p).unwrap();
+            assert_eq!((outputs.len(), m.icc_profile), (2, icc.is_some()));
+            for o in outputs {
+                let (_, info) = phr_io::read_image(&o).unwrap();
+                assert_eq!(info.icc_profile.as_deref(), Some(expected), "{o:?}");
+                assert!(info.warnings.is_empty(), "{:?}", info.warnings);
+            }
+        }
     }
 
     #[test]
