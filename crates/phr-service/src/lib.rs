@@ -10,4 +10,4 @@ pub mod set;
 
 pub use display::{Side, TILE_SIZE};
 pub use progress::RunState;
-pub use set::{Changes, Detail, Picture, Set, State};
+pub use set::{Changes, Detail, Picture, Set, State, Verdict};

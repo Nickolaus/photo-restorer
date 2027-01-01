@@ -9,6 +9,7 @@ pub use schema::*;
 
 use crate::glob::fnmatch;
 use paths::normalize;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
@@ -31,12 +32,17 @@ pub struct Config {
     pub output_dir: PathBuf,
     pub review_dir: PathBuf,
     pub manifest_dir: PathBuf,
+    pub feedback_dir: PathBuf,
     pub models_dir: PathBuf,
     pub originals_backup: Option<PathBuf>,
     pub inbox_root: Option<PathBuf>,
     pub runtime_dir: Option<PathBuf>,
     /// lower-case extensions including the dot
     pub extensions: Vec<String>,
+    /// partial `steps` tables for single images by path, which win over the overrides
+    pub adjustments: BTreeMap<String, toml::Table>,
+    /// images that are exported as they are
+    pub unrestored: BTreeSet<String>,
 }
 
 impl Config {
@@ -68,6 +74,7 @@ impl Config {
             output_dir: res(&raw.output_dir),
             review_dir: res(&raw.review_dir),
             manifest_dir: res(&raw.manifest_dir),
+            feedback_dir: res(&raw.feedback_dir),
             models_dir: res(&raw.models_dir),
             originals_backup: raw.originals_backup.as_deref().map(res),
             inbox_root: raw.inbox.root.as_deref().map(res),
@@ -77,6 +84,8 @@ impl Config {
                 .iter()
                 .map(|e| format!(".{}", e.trim_start_matches('.').to_lowercase()))
                 .collect(),
+            adjustments: BTreeMap::new(),
+            unrestored: BTreeSet::new(),
             config_path,
             raw,
         };
@@ -140,6 +149,7 @@ impl Config {
             ("output_dir", Some(&self.output_dir)),
             ("review_dir", Some(&self.review_dir)),
             ("manifest_dir", Some(&self.manifest_dir)),
+            ("feedback_dir", Some(&self.feedback_dir)),
             ("models_dir", Some(&self.models_dir)),
             ("originals_backup", self.originals_backup.as_ref()),
             ("inbox.root", self.inbox_root.as_ref()),
@@ -163,6 +173,7 @@ impl Config {
                 ("output_dir", Some(&self.output_dir)),
                 ("review_dir", Some(&self.review_dir)),
                 ("manifest_dir", Some(&self.manifest_dir)),
+                ("feedback_dir", Some(&self.feedback_dir)),
                 ("models_dir", Some(&self.models_dir)),
                 ("runtime.dir", self.runtime_dir.as_ref()),
                 ("originals_backup", self.originals_backup.as_ref()),
@@ -207,6 +218,13 @@ impl Config {
                 )));
             }
         }
+        if path_within(&self.feedback_dir, &self.manifest_dir)
+            || path_within(&self.manifest_dir, &self.feedback_dir)
+        {
+            return Err(ConfigError::new(
+                "feedback_dir and manifest_dir must not contain each other: their files have the same names",
+            ));
+        }
         // results and backups have the names of the originals, which can also be those of cached
         // pictures and review sheets: one could replace the other
         let separate = [
@@ -233,7 +251,8 @@ impl Config {
         &self.raw.steps
     }
 
-    /// Effective step parameters for one image (path relative to the input folder). Overrides that
+    /// Effective step parameters for one image (path relative to the input folder): the overrides in
+    /// their order, then what was decided for this image alone. Overrides that
     /// are valid one by one can contradict each other, hence the error.
     pub fn steps_for(&self, rel: &str) -> Result<Steps, ConfigError> {
         let mut steps = self.raw.steps.clone();
@@ -244,6 +263,18 @@ impl Config {
         }
         check_steps(&steps)
             .map_err(|e| ConfigError::new(format!("overrides matching '{rel}': {e}")))?;
+        if let Some(a) = self.adjustments.get(rel) {
+            let wrong = |e: String| ConfigError::new(format!("adjustment of '{rel}': {e}"));
+            steps = merge_steps(&steps, a).map_err(wrong)?;
+            check_steps(&steps).map_err(|e| wrong(e.to_string()))?;
+        }
+        if self.unrestored.contains(rel) {
+            steps.dust.enabled = false;
+            steps.denoise.enabled = false;
+            steps.border.enabled = false;
+            steps.color.enabled = false;
+            steps.faces.enabled = false;
+        }
         Ok(steps)
     }
 
@@ -256,6 +287,7 @@ impl Config {
         review: PathBuf,
         work: PathBuf,
         manifest: PathBuf,
+        feedback: PathBuf,
     ) -> Result<Config, ConfigError> {
         let mut c = self.clone();
         c.input_dir = Some(normalize(&input));
@@ -263,6 +295,7 @@ impl Config {
         c.review_dir = normalize(&review);
         c.work_dir = normalize(&work);
         c.manifest_dir = normalize(&manifest);
+        c.feedback_dir = normalize(&feedback);
         c.originals_backup = None;
         c.check_folders()?;
         Ok(c)
@@ -625,7 +658,14 @@ steps = { denoise = { noise_full = 0.01 } }
             let text = format!("models_dir = \"{models}\"\n[inbox]\nroot = \"lab\"\n");
             let cfg = Config::from_toml(&text, &t.path().join("c.toml")).unwrap();
             let j = |s: &str| root.join(s);
-            cfg.with_folders(j("in"), j("out"), j("review"), j("work"), j("manifest"))
+            cfg.with_folders(
+                j("in"),
+                j("out"),
+                j("review"),
+                j("work"),
+                j("manifest"),
+                j("feedback"),
+            )
         };
         assert!(folders("models").is_ok());
         let cfg = folders("models").unwrap();
@@ -636,6 +676,7 @@ steps = { denoise = { noise_full = 0.01 } }
             j("review"),
             j("x/../work"),
             j("manifest"),
+            j("feedback"),
         );
         let work = c.unwrap().work_dir;
         assert!(

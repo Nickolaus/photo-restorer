@@ -2,6 +2,7 @@
 
 use phr_app::control::{events_file, forget_stop, request_stop};
 use phr_app::engine::Engine;
+use phr_app::feedback::{self, Change, Verdict};
 use phr_app::items::{Item, discover};
 use phr_app::pipeline::{Manifest, RunOptions, Summary, free_space, run};
 use phr_core::config::Config;
@@ -564,4 +565,108 @@ fn the_backup_is_never_replaced() {
         std::fs::read(&backup).unwrap(),
         std::fs::read(&src).unwrap()
     );
+}
+
+/// Approve the result of the first image. Returns the file with the feedback.
+fn approve(e: &Env) -> PathBuf {
+    let item = &e.items()[0];
+    let change = Change::Verdict {
+        verdict: Verdict::Approved,
+        result: e.manifest().keys["finish"].as_str().map(String::from),
+        note: None,
+    };
+    feedback::add(&e.cfg, item.id.as_str(), &item.rel, "user", change).unwrap();
+    e.cfg.feedback_dir.join(format!("{}.json", item.id))
+}
+
+#[test]
+fn an_approval_that_cannot_be_read_for_now_counts_again_later() {
+    let mut e = env(&["a.jpg"], DUST);
+    e.run();
+    let file = approve(&e);
+    let good = std::fs::read(&file).unwrap();
+    let result = std::fs::read(e.cfg.output_dir.join("a.tif")).unwrap();
+    e.cfg = config(
+        e.dir.path(),
+        &format!("{DUST}max_coverage = 0.5\n[steps.color]\ngamma = 1.3\n"),
+    );
+
+    std::fs::write(&file, "damaged").unwrap();
+    let s = e.run();
+    assert!(s.errors.values().all(|e| e.contains("damaged")) && s.errors.len() == 1);
+    assert_eq!(e.manifest().status, "ok");
+
+    std::fs::write(&file, good).unwrap();
+    let s = e.run();
+    assert_eq!((s.images, s.approved), (0, 1));
+    assert!(result == std::fs::read(e.cfg.output_dir.join("a.tif")).unwrap());
+}
+
+#[test]
+fn a_new_image_does_not_replace_the_files_of_an_approved_one() {
+    let mut e = env(&["a.jpg"], DUST);
+    e.run();
+    approve(&e);
+    let result = std::fs::read(e.cfg.output_dir.join("a.tif")).unwrap();
+    // the approved one would get other names now
+    let more =
+        "[[overrides]]\nmatch = \"a.jpg\"\nsteps = { export = { preserve_structure = false } }\n";
+    e.cfg = config(e.dir.path(), &format!("{DUST}{more}"));
+    let new = e.dir.path().join("input/a.jpeg");
+    phr_io::write_jpeg(&new, &picture(99), None, 92).unwrap();
+    let s = e.run();
+    assert_eq!((s.approved, s.errors.len()), (1, 1), "{:?}", s.errors);
+    assert!(s.errors.values().all(|e| e.contains("same output")));
+    assert!(result == std::fs::read(e.cfg.output_dir.join("a.tif")).unwrap());
+}
+
+#[test]
+fn an_image_waits_until_its_file_names_are_free() {
+    let mut e = env(&["a.jpg"], DUST);
+    e.run();
+    let file = e.cfg.output_dir.join("a.tif");
+    let result = std::fs::read(&file).unwrap();
+    // nobody has approved it yet, but that can happen at any moment of the next run
+    let more =
+        "[[overrides]]\nmatch = \"a.jpg\"\nsteps = { export = { preserve_structure = false } }\n";
+    e.cfg = config(e.dir.path(), &format!("{DUST}{more}"));
+    let new = e.dir.path().join("input/a.jpeg");
+    phr_io::write_jpeg(&new, &picture(99), None, 92).unwrap();
+    let s = e.run();
+    assert_eq!((s.ok, s.errors.len()), (1, 1), "{:?}", s.errors);
+    assert!(
+        s.errors
+            .values()
+            .all(|e| e.contains("still the result of a.jpg"))
+    );
+    assert!(result == std::fs::read(&file).unwrap());
+
+    // the other one has its new names now
+    let s = e.run();
+    assert_eq!((s.ok, s.errors.len()), (2, 0), "{:?}", s.errors);
+    assert!(result != std::fs::read(&file).unwrap());
+}
+
+#[test]
+fn a_renamed_original_replaces_its_old_result() {
+    let e = env(&["a.jpg"], DUST);
+    e.run();
+    let input = e.dir.path().join("input");
+    std::fs::rename(input.join("a.jpg"), input.join("a.jpeg")).unwrap();
+    let s = e.run();
+    assert_eq!((s.ok, s.errors.len()), (1, 0), "{:?}", s.errors);
+}
+
+#[test]
+fn nothing_is_restored_if_nobody_can_see_the_progress() {
+    let e = env(&["a.jpg"], DUST);
+    let events = events_file(&e.cfg.work_dir);
+    std::fs::create_dir_all(events.join("folder")).unwrap();
+    let s = e.run();
+    assert_eq!((s.ok, s.errors.len()), (0, 0));
+    assert!(s.stopped.unwrap().contains("progress"));
+    assert!(!e.cfg.output_dir.join("a.tif").exists());
+
+    std::fs::remove_dir_all(&events).unwrap();
+    assert_eq!(e.run().ok, 1);
 }

@@ -105,11 +105,12 @@ fn root(cfg: &Config) -> Result<&Path, String> {
 /// The configuration for the pipeline, with its folders in the inbox layout.
 pub fn inbox_config(cfg: &Config) -> Result<Config, String> {
     let l = Layout::new(root(cfg)?);
-    let (work, manifest) = (l.state.join("work"), l.state.join("manifest"));
+    let [work, manifest, feedback] =
+        ["work", "manifest", "feedback"].map(|name| l.state.join(name));
     // Links may lead to another place, but not to where originals are: they could be moved or, as a
     // part of the cache, deleted. Nor may one folder be another or lie in it.
     let mut all = l.folders().to_vec();
-    all.extend([&work, &manifest]);
+    all.extend([&work, &manifest, &feedback]);
     let overlap = |a: &Path, b: &Path| path_within(a, b) || path_within(b, a);
     for (i, a) in all.iter().enumerate() {
         if let Some(input) = &cfg.input_dir
@@ -127,7 +128,7 @@ pub fn inbox_config(cfg: &Config) -> Result<Config, String> {
             }
         }
     }
-    cfg.with_folders(l.processing, l.outbox, l.review, work, manifest)
+    cfg.with_folders(l.processing, l.outbox, l.review, work, manifest, feedback)
         .map_err(|e| e.to_string())
 }
 
@@ -241,7 +242,7 @@ pub struct CycleResult {
     pub outbox: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
-    /// a drive is almost full: the images without a result stay in 02_processing
+    /// a drive is almost full, or the progress cannot be written: the images without a result stay in 02_processing
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -279,7 +280,8 @@ impl Intake<'_> {
 
     /// Check the inbox every `poll_seconds` until cancelled. A problem with the folders, such as a
     /// network share that is gone for a while, is logged and does not end the service. Only at the
-    /// start it is an error. An almost full drive ends the service with an error.
+    /// start it is an error. An almost full drive ends the service with an error, and so does progress
+    /// that cannot be written.
     pub fn watch(&self) -> Result<(), String> {
         let mut open = self.open()?;
         let poll = seconds(self.cfg.raw.inbox.poll_seconds);

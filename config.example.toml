@@ -10,6 +10,7 @@ work_dir = "work"                  # caches, dust masks, previews (can be delete
 output_dir = "output"              # restored masters: <name>.tif (16-bit) + <name>.jpg
 review_dir = "review"              # contact sheets: overview_###.jpg and images/<id>.jpg
 manifest_dir = "manifest"          # one JSON per image: parameters, metrics, warnings
+feedback_dir = "feedback"          # decisions and adjustments for single images: keep it, it cannot be made again
 models_dir = "models"
 # originals_backup = "N:/Backup/Slide-Originals" # verified read-only copies of every original
 extensions = [".jpg", ".jpeg", ".tif", ".tiff", ".png"]
