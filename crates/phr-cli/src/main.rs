@@ -95,6 +95,12 @@ enum Cmd {
         #[arg(long)]
         workers: Option<NonZeroUsize>,
     },
+    /// Ask a running `phr run` or `phr watch` to stop after the images in progress
+    Stop {
+        /// the inbox instead of the batch folders (default if input_dir is not set)
+        #[arg(long)]
+        inbox: bool,
+    },
     /// Show the result of every image
     Status {
         /// the inbox instead of the batch folders (default if input_dir is not set)
@@ -288,6 +294,7 @@ fn main() -> ExitCode {
             workers,
         } => images::run(c, &sel, force, workers),
         Cmd::Watch { once, workers } => images::watch(c, once, workers),
+        Cmd::Stop { inbox } => images::stop(c, inbox),
         Cmd::Status {
             inbox,
             json,

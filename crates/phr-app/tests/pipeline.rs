@@ -1,5 +1,6 @@
 //! Whole runs without any model: caching, interrupted runs, damaged cache files and the backup.
 
+use phr_app::control::{forget_stop, request_stop};
 use phr_app::engine::Engine;
 use phr_app::items::{Item, discover};
 use phr_app::pipeline::{Manifest, RunOptions, Summary, free_space, run};
@@ -148,6 +149,29 @@ fn an_image_has_its_manifest_before_the_run_ends() {
     let mut states = states.into_inner().unwrap();
     states.sort();
     assert_eq!(states, ["error", "ok"]);
+}
+
+#[test]
+fn a_run_stops_on_request() {
+    let names: Vec<String> = (0..9).map(|n| format!("{n}.jpg")).collect();
+    let e = env(&names.iter().map(String::as_str).collect::<Vec<_>>(), TELEA);
+    let opt = RunOptions {
+        force: false,
+        workers: 1,
+        cancel: Arc::default(),
+        log: &|m| {
+            if m.trim_start().starts_with("finish") {
+                request_stop(&e.cfg.work_dir).unwrap();
+            }
+        },
+        overview_dir: None,
+        free_space: &free_space,
+    };
+    let s = run(&e.cfg, &Engine::new(&e.cfg), &e.items(), &opt);
+    assert!(s.interrupted && (1..9).contains(&s.ok), "{s:?}");
+    // the request was for that run only
+    forget_stop(&e.cfg.work_dir).unwrap();
+    assert_eq!(e.run().ok, 9);
 }
 
 #[test]

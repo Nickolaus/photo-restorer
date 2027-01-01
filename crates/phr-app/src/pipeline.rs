@@ -29,6 +29,7 @@ pub mod prepare;
 mod space;
 
 use crate::awake::Awake;
+use crate::control;
 use crate::engine::Engine;
 use crate::export::output_collisions;
 use crate::items::Item;
@@ -259,7 +260,7 @@ impl Run<'_> {
     }
 
     fn cancelled(&self) -> bool {
-        self.opt.cancel.load(Ordering::Relaxed) || self.stopped.get().is_some()
+        control::cancelled(&self.opt.cancel, &self.cfg.work_dir) || self.stopped.get().is_some()
     }
 
     /// Reserve disk space for the files of `item`, unless that is done. The error is the reason to

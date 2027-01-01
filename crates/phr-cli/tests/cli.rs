@@ -82,7 +82,7 @@ fn wrong_usage_ends_with_2() {
     let d = t.path();
     fails(d, &["frobnicate"], 2, "frobnicate");
     fails(d, &["init"], 2, "--input");
-    for cmd in ["list", "run", "watch", "status", "review", "clean"] {
+    for cmd in ["list", "run", "watch", "stop", "status", "review", "clean"] {
         fails(d, &[cmd], 2, "phr init");
     }
     fails(d, &["run", "--sample", "0"], 2, "--sample");
@@ -219,7 +219,9 @@ fn only_one_phr_works_with_a_cache() {
     let d = t.path();
     slide(&d.join("in/a.jpg"), 0);
     config(d, "input_dir = \"in\"");
+    assert!(ok(d, &["stop"]).contains("nothing is running"));
     ok(d, &["run"]);
+    assert!(ok(d, &["stop"]).contains("nothing is running"));
 
     let lock = std::fs::File::open(d.join("work/run.lock")).unwrap();
     lock.lock().unwrap();
@@ -228,7 +230,9 @@ fn only_one_phr_works_with_a_cache() {
     }
     ok(d, &["clean"]);
     ok(d, &["status"]);
+    assert!(ok(d, &["stop"]).contains("stopping"));
     drop(lock);
+    // nobody answered that request: it must not stop the next run
     assert_eq!(ok_json(d, &["run"])["ok"], 1);
 }
 
@@ -281,6 +285,17 @@ fn a_killed_run_keeps_what_was_finished() {
     let r = ok_json(d, &["run"]);
     assert_eq!(r["ok"], 30);
     assert!(r["cached"]["finish"].as_u64().unwrap() >= rows.len() as u64);
+}
+
+#[test]
+fn a_waiting_inbox_service_stops_on_request() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    config(d, "inbox = { root = \"lab\", poll_seconds = 1000 }");
+    let mut child = start(d, &["watch"]);
+    wait_for("answer", || ok(d, &["stop"]).contains("stopping"));
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert!(ok(d, &["stop"]).contains("nothing is running"));
 }
 
 #[test]

@@ -132,6 +132,7 @@ pub fn run(
         return Err(usage("no images selected"));
     }
     let _lock = control::lock_cache(&cfg.work_dir)?;
+    control::forget_stop(&cfg.work_dir)?;
     let cancel = cancel_flag();
     let engine = Engine::new(&cfg);
     let opt = RunOptions {
@@ -181,6 +182,23 @@ pub fn watch(config: &Path, once: bool, given_workers: Option<NonZeroUsize>) -> 
         Some(r) => !(r.failed.is_empty() && r.not_archived.is_empty() && r.stopped.is_none()) as u8,
         None => 0,
     })
+}
+
+/// Ask the `phr run` or `phr watch` of this config to stop.
+pub fn stop(config: &Path, inbox: bool) -> CmdResult {
+    let original = load(config)?;
+    let work = load_target(config, inbox)?.work_dir;
+    let busy = match &original.inbox_root {
+        Some(root) if uses_inbox(&original, inbox) => Layout::new(root).lock_file(),
+        _ => control::lock_file(&work),
+    };
+    if !busy.is_file() || lock(&busy, "").is_ok() {
+        out("nothing is running");
+        return Ok(0);
+    }
+    control::request_stop(&work)?;
+    out("stopping after the images in progress; finished work is kept");
+    Ok(0)
 }
 
 pub fn status(config: &Path, inbox: bool, as_json: bool, problems: bool) -> CmdResult {

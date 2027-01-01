@@ -22,6 +22,7 @@
 //! Polling (not file-system events) is used on purpose: it works the same on local disks,
 //! SMB/NAS shares and Linux.
 
+use crate::control;
 use crate::engine::Engine;
 use crate::export::output_base;
 use crate::items::{Item, discover_in};
@@ -36,7 +37,7 @@ use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -292,7 +293,7 @@ impl Intake<'_> {
             open.lay.inbox.display(),
             poll.as_secs_f64()
         ));
-        while !self.cancelled() {
+        while !self.cancelled(&open) {
             match self.cycle(&mut open) {
                 Ok(Some(r)) => {
                     (self.log)(serde_json::to_string_pretty(&r).unwrap_or_default());
@@ -304,15 +305,15 @@ impl Intake<'_> {
                 Err(e) => (self.log)(format!("  ERROR   {e}")),
             }
             let t = Instant::now();
-            while t.elapsed() < poll && !self.cancelled() {
+            while t.elapsed() < poll && !self.cancelled(&open) {
                 std::thread::sleep(Duration::from_millis(200).min(poll));
             }
         }
         Ok(())
     }
 
-    fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
+    fn cancelled(&self, open: &Open) -> bool {
+        control::cancelled(&self.cancel, &open.cfg.work_dir)
     }
 
     fn open(&self) -> Result<Open, String> {
@@ -322,6 +323,7 @@ impl Intake<'_> {
             &lay.lock_file(),
             "another phr is already working on this inbox",
         )?;
+        control::forget_stop(&cfg.work_dir)?;
         Ok(Open {
             cfg,
             skipped: BTreeSet::new(),
@@ -369,7 +371,7 @@ impl Intake<'_> {
         let waiting = self.discover(&lay.inbox, &mut skipped)?;
         let mut claimed = 0;
         for it in self.complete(waiting) {
-            if claimed == ib.max_per_cycle || self.cancelled() {
+            if claimed == ib.max_per_cycle || self.cancelled(open) {
                 break;
             }
             match claim(lay, &open.cfg, &it) {
