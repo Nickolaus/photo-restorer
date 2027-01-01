@@ -2114,6 +2114,53 @@ fn the_brightest_band_is_corrected_only_for_a_cast_the_band_below_shares() {
 }
 
 #[test]
+fn near_black_gets_no_more_correction_than_it_needs() {
+    // gray ramp with a cast in the shadows; below it near-black of another or the same color.
+    // (name, color of near-black, largest and smallest share of its chroma that may be left)
+    let cast = [1.35f32, 0.85, 0.9];
+    for (name, black, most, least) in [
+        ("gray", [1.0; 3], f32::INFINITY, 0.0),
+        ("the same cast", cast, 0.3, 0.0),
+        ("navy", [0.8, 0.8, 2.2], 1.2, 0.4),
+    ] {
+        let scene = Rgb32::from_fn(600, 400, |x, y| {
+            let u = x as f32 / 599.0;
+            if y < 10 {
+                [0.0; 3]
+            } else if y < 150 {
+                black.map(|t| t * (0.008 + 0.014 * u))
+            } else {
+                let v = 0.04 + 0.96 * u;
+                let t = ((0.5 - v) / 0.3).clamp(0.0, 1.0);
+                cast.map(|c| (v * (1.0 + (c - 1.0) * t)).min(1.0))
+            }
+        });
+        let p = ColorParams {
+            auto_exposure: false,
+            shadow_lift: 0.0,
+            saturation: 1.0,
+            ..Default::default()
+        };
+        let (out, m, _) = color::correct(&scene, &p);
+        let chroma = |im: &Rgb32| {
+            let l = phr_imaging::color::rgb_to_lab_px(im.px(400, 80));
+            l[1].hypot(l[2])
+        };
+        let (before, after) = (chroma(&scene), chroma(&out));
+        let info = format!(
+            "{name}: {before:.2} -> {after:.2}, {:?}",
+            m.near_black_anchor
+        );
+        assert!(after <= most * before.max(1e-3), "{info}");
+        assert!(after >= least * before, "{info}");
+        if name == "gray" {
+            // 0.33 without the anchor
+            assert!(after < 0.1, "{info}");
+        }
+    }
+}
+
+#[test]
 fn gray_curves_leave_a_neutral_scene_alone() {
     let img = Rgb32::from_fn(800, 600, |x, y| {
         let t = (0.02 + 0.96 * x as f32 / 800.0) * (0.8 + 0.2 * y as f32 / 600.0);

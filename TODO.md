@@ -12,12 +12,12 @@ every tuned value on other boxes and scanners before trusting it.
    - A large warm area, such as a wall, fills the brightness bands and leaves gray and white clothes
      bluish.
    - `max_cast_shift` stops some corrections early, but a higher value overshoots on others.
-   - The curve extends the first band's cast to all blacks, which tints dark backgrounds. Fading it out
-     below the first band is untested.
 
    Tried and not kept: choosing the neutral pixels again in the brightest band too (a pale evening sky
    turned cream), more than two passes (drift to the main color of the picture), starting a band from
-   the cast of the brighter one (overshoots), finer bands, a band for near-black.
+   the cast of the brighter one (overshoots), finer bands, fading the correction out towards black (most
+   blacks have the cast too, so it came back), a band for near-black without the limit set by the band
+   above it (makes navy clothes gray).
 2. **Judge grain by what is normal at that darkness.** `shadow_grain_limit` is one fixed value, but
    grain depends on film and scan resolution. Limit the grain, not the color noise: in lifted shadows
    the grain grows more.

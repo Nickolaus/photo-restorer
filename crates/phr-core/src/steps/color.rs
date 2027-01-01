@@ -41,7 +41,7 @@ use phr_imaging::stats::{median, percentile, percentiles};
 use rayon::prelude::*;
 use serde::Serialize;
 
-pub const VERSION: &str = "30";
+pub const VERSION: &str = "32";
 
 fn analysis_view(img: &Rgb32, margin: f64) -> Rgb32 {
     let small = resize_max(img, 1024);
@@ -316,6 +316,9 @@ const GRAY_BANDS: [[f32; 2]; 5] = [
     [0.62, 0.88],
 ];
 
+/// Below the first band, for `near_black_anchor`.
+const NEAR_BLACK: [f32; 2] = [0.005, 0.03];
+
 /// A band covering this share of the image gets the full correction; smaller bands get
 /// proportionally less (a cast affects everything at that brightness, an object only itself).
 const GRAY_FULL_SHARE: f64 = 0.02;
@@ -422,8 +425,7 @@ fn gray_gamma(img: &Rgb32, p: &ColorParams) -> Option<[f64; 3]> {
 /// Curve mode: per brightness band, the near-neutral pixels' channel medians and where they
 /// should go (towards their geometric mean, which keeps the band's brightness). Bands with too
 /// few pixels that can be gray (not `is_object_color`) are skipped.
-fn gray_anchors(img: &Rgb32, p: &ColorParams) -> Vec<GrayAnchor> {
-    let lab = lab_of(img);
+fn gray_anchors(img: &Rgb32, lab: &[[f32; 3]], p: &ColorParams) -> Vec<GrayAnchor> {
     let rgb = img.as_slice();
     let min_px = (lab.len() / 200).max(200);
     let mut found: Vec<(usize, [f64; 2], usize, [f64; 3])> = Vec::new();
@@ -443,7 +445,7 @@ fn gray_anchors(img: &Rgb32, p: &ColorParams) -> Vec<GrayAnchor> {
         } else {
             &NEUTRAL
         };
-        let med = neutral_medians(img, &lab, &sel, choice).map(|m| m.max(1e-3));
+        let med = neutral_medians(img, lab, &sel, choice).map(|m| m.max(1e-3));
         found.push((bi, band.map(|v| round(v as f64, 2)), sel.len(), med));
     }
     // Gray gets brighter in every channel from band to band. A band whose least-colored pixels
@@ -465,17 +467,12 @@ fn gray_anchors(img: &Rgb32, p: &ColorParams) -> Vec<GrayAnchor> {
         };
         found.remove(drop);
     }
-    let shift_of = |med: &[f64; 3]| {
-        let lim = p.max_cast_shift.abs();
-        let target = (med.iter().map(|m| m.ln()).sum::<f64>() / 3.0).exp();
-        med.map(|m| (target / m).ln().clamp(-lim, lim))
-    };
     let mut below: Option<(usize, [f64; 3])> = None;
     found
         .into_iter()
         .map(|(bi, band, pixels, med)| {
-            let weight = (pixels as f64 / lab.len() as f64 / GRAY_FULL_SHARE).min(1.0);
-            let mut shift = shift_of(&med);
+            let weight = band_weight(pixels, lab.len());
+            let mut shift = gray_shift(&med, p);
             if bi + 1 == GRAY_BANDS.len() {
                 let shared = match below {
                     Some((b, s))
@@ -505,6 +502,54 @@ fn gray_anchors(img: &Rgb32, p: &ColorParams) -> Vec<GrayAnchor> {
             }
         })
         .collect()
+}
+
+fn band_weight(pixels: usize, all: usize) -> f64 {
+    (pixels as f64 / all as f64 / GRAY_FULL_SHARE).min(1.0)
+}
+
+/// Change per channel (log ratio) that makes `med` gray, within `max_cast_shift`.
+fn gray_shift(med: &[f64; 3], p: &ColorParams) -> [f64; 3] {
+    let lim = p.max_cast_shift.abs();
+    let target = (med.iter().map(|m| m.ln()).sum::<f64>() / 3.0).exp();
+    med.map(|m| (target / m).ln().clamp(-lim, lim))
+}
+
+/// Without it the curves pass the change of the first anchor on to all blacks. Most blacks share
+/// that cast, so fading the change out brings it back; but where they have less of it, dark
+/// backgrounds turned green or blue. So near-black is measured too, but each channel only gets
+/// between nothing and the change of the first anchor: near-black is often one dark object (a navy
+/// jacket), which must not be made gray by more than the cast of its surroundings.
+fn near_black_anchor(
+    img: &Rgb32,
+    lab: &[[f32; 3]],
+    first: &GrayAnchor,
+    p: &ColorParams,
+) -> Option<GrayAnchor> {
+    let rgb = img.as_slice();
+    let sel: Vec<usize> = (0..lab.len())
+        .filter(|&k| {
+            let y = luma601([rgb[k * 3], rgb[k * 3 + 1], rgb[k * 3 + 2]]);
+            (NEAR_BLACK[0]..NEAR_BLACK[1]).contains(&y) && !is_object_color(&lab[k])
+        })
+        .collect();
+    if sel.len() < (lab.len() / 200).max(200) {
+        return None;
+    }
+    let med = neutral_medians(img, lab, &sel, &NEUTRAL).map(|m| m.max(1e-3));
+    let (own, weight) = (gray_shift(&med, p), band_weight(sel.len(), lab.len()));
+    let after = [0, 1, 2].map(|c| {
+        let passed_on = (first.rgb_after[c] / first.rgb_before[c]).ln();
+        let own = (own[c] * p.neutralize_strength).clamp(passed_on.min(0.0), passed_on.max(0.0));
+        med[c] * (passed_on + (own - passed_on) * weight).exp()
+    });
+    Some(GrayAnchor {
+        band: NEAR_BLACK.map(|v| round(v as f64, 3)),
+        pixels: sel.len(),
+        weight: round(weight, 2),
+        rgb_before: med.map(|v| round(v, 4)),
+        rgb_after: after.map(|v| round(v, 4)),
+    })
 }
 
 const LUT_SIZE: usize = 4096;
@@ -561,7 +606,7 @@ fn monotone_lut(pts: &[(f64, f64)]) -> Vec<f32> {
 
 /// One curve per channel through (0,0), the anchors and (1,1). Anchors that would make a curve
 /// fall or bunch up are left out for that channel.
-fn gray_curves(anchors: &[GrayAnchor]) -> [Vec<f32>; 3] {
+fn gray_curves(near_black: Option<&GrayAnchor>, anchors: &[GrayAnchor]) -> [Vec<f32>; 3] {
     [0, 1, 2].map(|c| {
         let mut pts = vec![(0.0, 0.0)];
         for a in anchors {
@@ -572,6 +617,12 @@ fn gray_curves(anchors: &[GrayAnchor]) -> [Vec<f32>; 3] {
             }
         }
         pts.push((1.0, 1.0));
+        if let Some(a) = near_black {
+            let (x, y) = (a.rgb_before[c], a.rgb_after[c]);
+            if x + 0.002 < pts[1].0 && y + 0.001 < pts[1].1 {
+                pts.insert(1, (x, y));
+            }
+        }
         monotone_lut(&pts)
     })
 }
@@ -1245,6 +1296,9 @@ pub struct ColorMetrics {
     pub gamma_rgb: Vec<f64>,
     /// curve mode: the gray anchors per brightness band
     pub gray_anchors: Vec<GrayAnchor>,
+    /// curve mode: the anchor below them
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub near_black_anchor: Option<GrayAnchor>,
     pub exposure: Exposure,
     pub shadow_lift: Option<ShadowLift>,
     pub cast_before_ab: Cast,
@@ -1352,6 +1406,7 @@ pub fn correct_with_faces(
     // the casts worse on the real slides)
     let mut gammas = [1f64; 3];
     let mut anchors = Vec::new();
+    let mut near_black = None;
     if p.neutralize_strength > 0.0 {
         match p.neutralize_mode {
             NeutralizeMode::Gamma => {
@@ -1363,9 +1418,11 @@ pub fn correct_with_faces(
                 }
             }
             NeutralizeMode::Curve => {
-                anchors = gray_anchors(&v2, p);
-                if !anchors.is_empty() {
-                    let luts = gray_curves(&anchors);
+                let lab = lab_of(&v2);
+                anchors = gray_anchors(&v2, &lab, p);
+                if let Some(first) = anchors.first() {
+                    near_black = near_black_anchor(&v2, &lab, first, p);
+                    let luts = gray_curves(near_black.as_ref(), &anchors);
                     apply_luts(&mut out, &luts);
                     apply_luts(&mut v2, &luts);
                 }
@@ -1515,6 +1572,7 @@ pub fn correct_with_faces(
         gain: round_vec(&gain_e.map(|g| g as f64), 3),
         gamma_rgb: round_vec(&gammas, 3),
         gray_anchors: anchors,
+        near_black_anchor: near_black,
         exposure,
         shadow_lift,
         cast_before_ab: cast_before,
