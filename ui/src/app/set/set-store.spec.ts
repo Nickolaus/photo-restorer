@@ -8,7 +8,11 @@ const picture = (id: string, state: Picture['state'], revision = 1): Picture => 
   state,
   warnings: [],
   error: null,
-  version: state === 'waiting' ? null : `v${revision}`,
+  version: state === 'waiting' || state === 'failed' ? null : `v${revision}`,
+  decided: false,
+  note: null,
+  changed_since_approval: false,
+  adjusted: false,
   revision,
 });
 
@@ -33,7 +37,13 @@ const changes = (revision: number, pictures: Picture[], active = false): Changes
 });
 
 describe('SetStore', () => {
-  const backend = { chooseSet: vi.fn(), reopenSet: vi.fn(), changes: vi.fn(), startRun: vi.fn() };
+  const backend = {
+    chooseSet: vi.fn(),
+    reopenSet: vi.fn(),
+    changes: vi.fn(),
+    startRun: vi.fn(),
+    judge: vi.fn(),
+  };
   let store: SetStore;
 
   beforeEach(() => {
@@ -102,7 +112,7 @@ describe('SetStore', () => {
     backend.reopenSet.mockReturnValue(new Promise((_, reject) => (fail = reject)));
     backend.chooseSet.mockResolvedValue({ name: 'Chosen', config: 'b.toml' });
     backend.changes.mockResolvedValue(changes(1, [picture('b', 'to-review')]));
-    const reopened = store.reopen();
+    const reopened = store.reopenSet();
     const chosen = store.choose();
     await vi.advanceTimersByTimeAsync(0);
     expect(store.busy()).toBe(true);
@@ -140,6 +150,33 @@ describe('SetStore', () => {
     fail('the config names other folders now');
     await started;
     expect(store.error()).toBeNull();
+  });
+
+  it('keeps the comment until it is saved', async () => {
+    await open();
+    const b = store.picture('b')!;
+    store.setDraft('b', 'too dark');
+    backend.judge.mockRejectedValueOnce('this picture has a new result: look at it first');
+    expect(await store.judge(b, 'rework', 'too dark')).toBe(false);
+    expect(store.draft('b')).toBe('too dark');
+
+    backend.changes.mockResolvedValue(changes(2, [picture('b', 'rework', 2)]));
+    expect(await store.judge(b, 'rework', 'too dark')).toBe(true);
+    expect(backend.judge).toHaveBeenLastCalledWith('b', 'rework', 'v1', 'too dark');
+    expect(store.draft('b')).toBe('');
+  });
+
+  it('keeps what was written while the comment was saved', async () => {
+    await open();
+    store.setDraft('b', 'too dark');
+    backend.changes.mockResolvedValue(changes(2, [picture('b', 'rework', 2)]));
+    let save!: () => void;
+    backend.judge.mockReturnValueOnce(new Promise<void>((done) => (save = done)));
+    const saved = store.judge(store.picture('b')!, 'rework', 'too dark');
+    store.setDraft('b', 'too dark, and too blue');
+    save();
+    expect(await saved).toBe(true);
+    expect(store.draft('b')).toBe('too dark, and too blue');
   });
 
   it('keeps the open set when the user cancels the choice or it fails', async () => {

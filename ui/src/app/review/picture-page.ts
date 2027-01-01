@@ -13,10 +13,11 @@ import { MatButton, MatIconButton } from '@angular/material/button';
 import { MatButtonToggle, MatButtonToggleGroup } from '@angular/material/button-toggle';
 import { MatIcon } from '@angular/material/icon';
 import { Router, RouterLink } from '@angular/router';
-import { Backend, Side } from '../set/backend';
+import { Backend, Picture, Side } from '../set/backend';
 import { SetStore } from '../set/set-store';
 import { CompareMode, CompareViewer } from './compare-viewer';
 import { NewResults } from './new-results';
+import { VerdictPanel } from './verdict-panel';
 
 /** One large picture, before and after. */
 @Component({
@@ -30,6 +31,7 @@ import { NewResults } from './new-results';
     MatIconButton,
     NewResults,
     RouterLink,
+    VerdictPanel,
   ],
   templateUrl: './picture-page.html',
   host: { class: 'flex h-full flex-col' },
@@ -59,6 +61,10 @@ export class PicturePage {
     params: () => this.result(),
     loader: async ({ params }) => ({ ...params, detail: await this.backend.detail(params.id) }),
   });
+  protected readonly visible = computed(() => {
+    const [p, seen] = [this.picture(), this.viewer()?.visible()];
+    return !!seen && seen.id === p?.id && seen.version === p.version;
+  });
 
   constructor() {
     effect(() => this.store.current.set(this.id()));
@@ -70,7 +76,18 @@ export class PicturePage {
   }
 
   protected step(by: number): void {
-    const next = this.store.list()[this.index() + by];
+    this.show(this.store.list()[this.index() + by]);
+  }
+
+  /** Go on with the next picture to review, from the start again after the last one. */
+  protected nextToReview(): void {
+    const list = this.store.list();
+    const from = this.index() + 1;
+    const order = [...list.slice(from), ...list.slice(0, from)];
+    this.show(order.find((p) => p.state === 'to-review'));
+  }
+
+  private show(next: Picture | undefined): void {
     if (next) void this.router.navigate(['/review', next.id], { replaceUrl: true });
   }
 

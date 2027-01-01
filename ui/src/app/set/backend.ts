@@ -1,7 +1,8 @@
 import { Service } from '@angular/core';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 
-export type PictureState = 'waiting' | 'to-review' | 'failed';
+export type Verdict = 'approved' | 'rework' | 'original-kept';
+export type PictureState = 'waiting' | 'to-review' | 'failed' | Verdict;
 export type Side = 'before' | 'after';
 
 export interface Picture {
@@ -11,6 +12,12 @@ export interface Picture {
   warnings: string[];
   error: string | null;
   version: string | null;
+  /** there is a verdict that can be taken back */
+  decided: boolean;
+  /** what was said with the last verdict */
+  note: string | null;
+  changed_since_approval: boolean;
+  adjusted: boolean;
   revision: number;
 }
 
@@ -76,6 +83,15 @@ export class Backend {
 
   stopRun(): Promise<void> {
     return invoke('stop_run');
+  }
+
+  /** Decide about the result `version`, which the user has seen. */
+  judge(id: string, verdict: Verdict, version: string | null, note: string | null): Promise<void> {
+    return invoke('judge', { id, verdict, version, note });
+  }
+
+  reopen(id: string): Promise<void> {
+    return invoke('reopen', { id });
   }
 
   thumbnail(picture: Picture, side: Side): string {

@@ -1,5 +1,5 @@
 import { computed, inject, Service, signal } from '@angular/core';
-import { Backend, Opened, Picture, RunState } from './backend';
+import { Backend, Opened, Picture, RunState, Verdict } from './backend';
 
 const POLL_ACTIVE_MS = 1000;
 const POLL_IDLE_MS = 3000;
@@ -26,6 +26,9 @@ export class SetStore {
    */
   private readonly listed = signal<ReadonlySet<string>>(new Set());
 
+  /** comments that are not sent yet, by picture */
+  private readonly drafts = signal<ReadonlyMap<string, string>>(new Map());
+
   readonly opened = signal<Opened | null>(null);
   readonly run = signal<RunState | null>(null);
   readonly brokenOff = signal(false);
@@ -36,10 +39,15 @@ export class SetStore {
   readonly current = signal<string | null>(null);
 
   private readonly reviewable = computed(() =>
-    [...this.pictures().values()].filter((p) => p.state !== 'waiting'),
+    [...this.pictures().values()].filter((p) => p.version !== null || p.state === 'failed'),
   );
   readonly total = computed(() => this.pictures().size);
-  readonly waiting = computed(() => this.total() - this.reviewable().length);
+  readonly waiting = computed(
+    () => [...this.pictures().values()].filter((p) => p.state === 'waiting').length,
+  );
+  readonly toReview = computed(
+    () => this.reviewable().filter((p) => p.state === 'to-review').length,
+  );
   readonly list = computed(() =>
     [...this.pictures().values()].filter((p) => this.listed().has(p.id)),
   );
@@ -49,11 +57,33 @@ export class SetStore {
     return this.pictures().get(id);
   }
 
+  draft(id: string): string {
+    return this.drafts().get(id) ?? '';
+  }
+
+  setDraft(id: string, text: string): void {
+    this.drafts.update((all) => new Map(all).set(id, text));
+  }
+
+  /** Whether the verdict was saved. */
+  async judge(picture: Picture, verdict: Verdict, note: string | null): Promise<boolean> {
+    const { id, version } = picture;
+    const set = this.set;
+    const saved = await this.command(() => this.backend.judge(id, verdict, version, note));
+    // the user may have written more in the meantime
+    if (saved && set === this.set && note === this.draft(id)) this.setDraft(id, '');
+    return saved;
+  }
+
+  reopen(picture: Picture): Promise<boolean> {
+    return this.command(() => this.backend.reopen(picture.id));
+  }
+
   showFresh(): void {
     this.listed.set(new Set(this.reviewable().map((p) => p.id)));
   }
 
-  reopen(): Promise<boolean> {
+  reopenSet(): Promise<boolean> {
     return this.open(() => this.backend.reopenSet());
   }
 
@@ -61,12 +91,12 @@ export class SetStore {
     return this.open(() => this.backend.chooseSet());
   }
 
-  startRun(): Promise<void> {
+  startRun(): Promise<boolean> {
     this.problem.set(null);
     return this.command(() => this.backend.startRun());
   }
 
-  stopRun(): Promise<void> {
+  stopRun(): Promise<boolean> {
     return this.command(() => this.backend.stopRun());
   }
 
@@ -86,6 +116,7 @@ export class SetStore {
       this.revision = 0;
       this.pictures.set(new Map());
       this.current.set(null);
+      this.drafts.set(new Map());
       await this.refresh();
       this.showFresh();
       this.opened.set(opened);
@@ -98,14 +129,16 @@ export class SetStore {
     }
   }
 
-  private async command(run: () => Promise<void>): Promise<void> {
+  private async command(run: () => Promise<void>): Promise<boolean> {
     const set = this.set;
     this.error.set(null);
     try {
       await run();
       await this.refresh();
+      return true;
     } catch (e) {
       if (set === this.set) this.error.set(String(e));
+      return false;
     }
   }
 

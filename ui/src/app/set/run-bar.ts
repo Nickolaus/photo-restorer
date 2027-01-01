@@ -55,8 +55,10 @@ export class RunBar {
     if (this.store.brokenOff())
       return $localize`The last run broke off. Finished pictures are kept.`;
     const waiting = this.store.waiting();
-    return waiting
-      ? $localize`${waiting}:count: of ${this.store.total()}:total: pictures wait for a result`
-      : $localize`All pictures have a result`;
+    const toReview = this.store.toReview();
+    if (waiting)
+      return $localize`${waiting}:count: of ${this.store.total()}:total: pictures wait for a result`;
+    if (toReview) return $localize`${toReview}:count: to review`;
+    return $localize`All pictures are decided or failed`;
   });
 }

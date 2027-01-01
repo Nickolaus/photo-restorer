@@ -4,6 +4,7 @@ import { MatIcon } from '@angular/material/icon';
 import { RouterLink } from '@angular/router';
 import { Backend, Picture } from '../set/backend';
 import { Divider } from './divider';
+import { stateLabel } from './state-label';
 
 /** A picture in the list, with its own line between before and after. */
 @Component({
@@ -28,6 +29,10 @@ import { Divider } from './divider';
       <h3 class="m-0 max-w-full truncate" style="font: var(--mat-sys-title-medium)">
         {{ picture().path }}
       </h3>
+      <p>{{ state() }}</p>
+      @if (picture().note; as note) {
+        <p class="line-clamp-2 text-muted">{{ note }}</p>
+      }
       @if (picture().error; as error) {
         <p class="line-clamp-4 text-error">{{ error }}</p>
       } @else {
@@ -68,9 +73,11 @@ export class PictureRow {
   protected readonly split = signal(50);
   private readonly backend = inject(Backend);
 
+  protected readonly state = computed(() => stateLabel(this.picture()));
+
   protected readonly images = computed(() => {
     const p = this.picture();
-    if (p.state !== 'to-review') return null;
+    if (!p.version) return null;
     return {
       before: this.backend.thumbnail(p, 'before'),
       after: this.backend.thumbnail(p, 'after'),

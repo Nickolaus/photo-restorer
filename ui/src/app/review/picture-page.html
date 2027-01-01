@@ -49,22 +49,32 @@
 </div>
 
 @if (picture(); as p) {
-  @if (detail.hasValue() && detail.value().id === p.id) {
-    <phr-compare-viewer
-      class="min-h-0 flex-1"
-      [picture]="p"
-      [detail]="detail.value().detail"
-      [mode]="mode()"
-      [side]="side()"
-      [(split)]="split"
-    />
-  } @else {
-    <div class="grid min-h-0 flex-1 place-items-center bg-black p-6">
-      @if (p.error ?? detail.error()?.message; as error) {
-        <p class="text-error">{{ error }}</p>
-      }
-    </div>
-  }
+  <div class="flex min-h-0 flex-1">
+    @if (detail.hasValue() && detail.value().id === p.id) {
+      <phr-compare-viewer
+        class="min-w-0 flex-1"
+        [picture]="p"
+        [detail]="detail.value().detail"
+        [mode]="mode()"
+        [side]="side()"
+        [(split)]="split"
+      />
+    } @else {
+      <div class="grid min-w-0 flex-1 place-items-center bg-black p-6">
+        @if (p.error ?? detail.error()?.message; as error) {
+          <p class="text-error">{{ error }}</p>
+        }
+      </div>
+    }
+    @if (p.version || p.decided) {
+      <phr-verdict-panel
+        class="w-64 shrink-0 border-0 border-l border-solid border-line"
+        [picture]="p"
+        [visible]="visible()"
+        (decided)="nextToReview()"
+      />
+    }
+  </div>
   <footer class="flex items-center gap-3 px-4 py-2">
     <button
       matIconButton

@@ -315,3 +315,103 @@ test('many warnings do not hide the way to the large picture', async ({ page }) 
   await row.getByRole('link', { name: /^Open large/ }).click({ timeout: 2000 });
   await expect(page.getByRole('link', { name: 'Back to the list' })).toBeVisible();
 });
+
+test('decide about pictures one after the other', async ({ page }) => {
+  await fakeBackend(page, 3, 3);
+  await openSet(page);
+  await page
+    .getByRole('link', { name: /^Open large/ })
+    .first()
+    .click();
+  const title = page.getByRole('heading', { level: 2 });
+  await expect(title).toHaveText('Box 0/0000.jpg');
+  await expect(page.getByRole('button', { name: 'Decline' })).toBeDisabled();
+  await page.getByLabel('What should change?').fill('too dark');
+  await noViolations(page);
+
+  // a comment belongs to its picture
+  await page.getByRole('button', { name: 'Next picture' }).click();
+  await expect(page.getByLabel('What should change?')).toHaveValue('');
+  await page.getByRole('button', { name: 'Approve' }).click();
+  await expect(title).toHaveText('Box 0/0002.jpg');
+  await page.getByRole('button', { name: 'Use original' }).click();
+  await expect(title).toHaveText('Box 0/0000.jpg');
+  await expect(page.getByLabel('What should change?')).toHaveValue('too dark');
+  await page.getByRole('button', { name: 'Decline' }).click();
+  await expect(page.getByText('Rework')).toBeVisible();
+  await expect(page.getByText('too dark')).toBeVisible();
+  await expect(page.getByText('1 of 3 pictures wait for a result')).toBeVisible();
+  await page.evaluate(() => window.fake.finish(0));
+  await expect(page.getByText('All pictures are decided or failed')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Undo decision' }).click();
+  await expect(page.getByText('1 to review')).toBeVisible();
+  await page.getByRole('link', { name: 'Back to the list' }).click();
+  await expect(page.getByRole('article').nth(1)).toContainText('Approved');
+});
+
+test('no picture is skipped when the user goes on before the verdict is saved', async ({
+  page,
+}) => {
+  await fakeBackend(page, 4, 4);
+  await openSet(page);
+  await page
+    .getByRole('link', { name: /^Open large/ })
+    .first()
+    .click();
+  const title = page.getByRole('heading', { level: 2 });
+  await expect(title).toHaveText('Box 0/0000.jpg');
+  const release = await page.evaluateHandle(() => {
+    let done!: () => void;
+    window.fake.verdicts = new Promise((resolve) => (done = resolve));
+    return done;
+  });
+  await page.getByRole('button', { name: 'Approve' }).click();
+  await page.getByRole('button', { name: 'Next picture' }).click();
+  await expect(title).toHaveText('Box 0/0001.jpg');
+  await release.evaluate((save) => save());
+  await expect(page.getByText('3 to review')).toBeVisible();
+  await expect(title).toHaveText('Box 0/0001.jpg');
+});
+
+for (const mode of ['Slider', 'Side by side'])
+  test(`nobody can approve a result before it is visible: ${mode}`, async ({ page }) => {
+    await fakeBackend(page, 2, 2);
+    await openSet(page);
+    await page
+      .getByRole('link', { name: /^Open large/ })
+      .first()
+      .click();
+    const approve = page.getByRole('button', { name: 'Approve' });
+    await expect(approve).toBeEnabled();
+    await page.getByRole('radio', { name: mode }).click();
+    let show!: () => void;
+    const held = new Promise<void>((done) => (show = done));
+    let asked = 0;
+    await page.route('http://phr.localhost/tile/*/*/after/**', async (route) => {
+      asked++;
+      await held;
+      await route.fallback();
+    });
+    await page.getByRole('button', { name: 'Next picture' }).click();
+    await page.getByLabel('What should change?').fill('too dark');
+    // the original is there, its result is not
+    await expect.poll(() => colors(page)).toContain('before');
+    await expect.poll(() => asked).toBeGreaterThan(0);
+    await expect(approve).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Decline' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Use original' })).toBeEnabled();
+    show();
+    await expect(approve).toBeEnabled();
+  });
+
+test('a decision can be taken back when the result is gone', async ({ page }) => {
+  await fakeBackend(page, 1, 1);
+  await openSet(page);
+  await page.getByRole('link', { name: /^Open large/ }).click();
+  await page.evaluate(() =>
+    window.fake.change('p0', { state: 'failed', error: 'no space', version: null, decided: true }),
+  );
+  await page.getByRole('button', { name: 'Undo decision' }).click();
+  await expect(page.getByRole('button', { name: 'Undo decision' })).toBeHidden();
+});

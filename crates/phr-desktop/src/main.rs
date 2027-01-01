@@ -6,7 +6,7 @@
 mod pictures;
 mod settings;
 
-use phr_service::{Changes, Detail, Set, runner};
+use phr_service::{Changes, Detail, Set, Verdict, runner};
 use serde::Serialize;
 use settings::Settings;
 use std::path::{Path, PathBuf};
@@ -90,6 +90,25 @@ fn stop_run(app: State<App>) -> Result<(), String> {
     app.set()?.stop_run()
 }
 
+/// Who decides in this window.
+const USER: &str = "user";
+
+#[tauri::command(async)]
+fn judge(
+    app: State<App>,
+    id: &str,
+    verdict: Verdict,
+    version: Option<&str>,
+    note: Option<&str>,
+) -> Result<(), String> {
+    app.set()?.judge(id, USER, verdict, version, note)
+}
+
+#[tauri::command(async)]
+fn reopen(app: State<App>, id: &str) -> Result<(), String> {
+    app.set()?.reopen(id, USER)
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -108,7 +127,7 @@ fn main() {
             });
         })
         .invoke_handler(tauri::generate_handler![
-            reopen_set, choose_set, changes, detail, start_run, stop_run
+            reopen_set, choose_set, changes, detail, start_run, stop_run, judge, reopen
         ])
         .setup(|app| {
             let page = format!("{}/index.html", settings::language());

@@ -66,11 +66,15 @@ export class CompareViewer {
   readonly split = model(50);
   /** size on the screen: 1 is one pixel of the picture per pixel of the screen */
   readonly zoom = signal(0);
+  /** the picture whose result is drawn, at least in part */
+  readonly visible = signal<Picture | undefined>(undefined);
   protected readonly failed = signal(false);
   protected readonly before = $localize`Before`;
   protected readonly after = $localize`After`;
 
   private readonly backend = inject(Backend);
+  /** what the viewers were asked to show last */
+  private opened: Picture | undefined;
   /** addresses of the tiles that are shown */
   private loaded: string | undefined;
   private readonly main = viewChild.required<ElementRef<HTMLElement>>('main');
@@ -161,6 +165,11 @@ export class CompareViewer {
     return this.viewers?.main.world.getItemAt(index);
   }
 
+  /** The result, where the user sees it. */
+  private result(): OpenSeadragon.TiledImage | undefined {
+    return this.mode() === 'side' ? this.viewers?.second.world.getItemAt(0) : this.item(1);
+  }
+
   private create(element: HTMLElement): OpenSeadragon.Viewer {
     const viewer = new OpenSeadragon.Viewer({
       element,
@@ -189,6 +198,8 @@ export class CompareViewer {
     const same = this.loaded === before + after;
     if (same && !this.failed()) return;
     this.loaded = before + after;
+    this.opened = picture;
+    this.visible.set(undefined);
     if (!this.viewers) {
       const main = this.create(this.main().nativeElement);
       const second = this.create(this.second().nativeElement);
@@ -208,6 +219,11 @@ export class CompareViewer {
       }
       main.addHandler('resize', () => this.arrange());
       main.addHandler('open', () => this.arrange());
+      const drawn = (e: { tiledImage: OpenSeadragon.TiledImage }) => {
+        if (e.tiledImage === this.result()) this.visible.set(this.opened);
+      };
+      main.addHandler('tile-drawn', drawn);
+      second.addHandler('tile-drawn', drawn);
     }
     this.failed.set(false);
     const source = (url: string) => {

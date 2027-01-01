@@ -163,6 +163,90 @@
         <target>Groß öffnen: <ph id="0" equiv="path" disp="this.picture().path"/></target>
       </segment>
     </unit>
+    <unit id="8022385664130752445">
+      <segment state="translated">
+        <source>Original: exported in the next run</source>
+        <target>Original: Export im nächsten Lauf</target>
+      </segment>
+    </unit>
+    <unit id="9001216289639080925">
+      <segment state="translated">
+        <source>Waiting</source>
+        <target>Wartet</target>
+      </segment>
+    </unit>
+    <unit id="4541867413746810473">
+      <segment state="translated">
+        <source>To review</source>
+        <target>Zu prüfen</target>
+      </segment>
+    </unit>
+    <unit id="6583773138777204909">
+      <segment state="translated">
+        <source>Rework</source>
+        <target>Überarbeiten</target>
+      </segment>
+    </unit>
+    <unit id="5906272961955453157">
+      <segment state="translated">
+        <source>Approved</source>
+        <target>Freigegeben</target>
+      </segment>
+    </unit>
+    <unit id="5040941980048461365">
+      <segment state="translated">
+        <source>Original kept</source>
+        <target>Original behalten</target>
+      </segment>
+    </unit>
+    <unit id="7256395947475975935">
+      <segment state="translated">
+        <source>Failed</source>
+        <target>Fehlgeschlagen</target>
+      </segment>
+    </unit>
+    <unit id="3547862744409897065">
+      <segment state="translated">
+        <source>You approved an earlier result. This one is new.</source>
+        <target>Du hast ein früheres Ergebnis freigegeben. Dieses ist neu.</target>
+      </segment>
+    </unit>
+    <unit id="2607565416406926368">
+      <segment state="translated">
+        <source> Approve </source>
+        <target> Freigeben </target>
+      </segment>
+    </unit>
+    <unit id="6061074334201635857">
+      <segment state="translated">
+        <source>What should change?</source>
+        <target>Was soll sich ändern?</target>
+      </segment>
+    </unit>
+    <unit id="7221098787570512407">
+      <segment state="translated">
+        <source>Needed to decline</source>
+        <target>Nötig zum Ablehnen</target>
+      </segment>
+    </unit>
+    <unit id="8618224804651366925">
+      <segment state="translated">
+        <source> Decline </source>
+        <target> Ablehnen </target>
+      </segment>
+    </unit>
+    <unit id="7795965715171252279">
+      <segment state="translated">
+        <source>Use original</source>
+        <target>Original verwenden</target>
+      </segment>
+    </unit>
+    <unit id="114084202675587258">
+      <segment state="translated">
+        <source>Undo decision</source>
+        <target>Entscheidung zurücknehmen</target>
+      </segment>
+    </unit>
     <unit id="8686089943579279170">
       <segment state="translated">
         <source>Progress of the run</source>
@@ -217,10 +301,16 @@
         <target><ph id="0" equiv="count" disp="waiting"/> von <ph id="1" equiv="total" disp="this.store.total()"/> Bildern warten auf ein Ergebnis</target>
       </segment>
     </unit>
-    <unit id="3652905684248816417">
+    <unit id="768790216137557511">
       <segment state="translated">
-        <source>All pictures have a result</source>
-        <target>Alle Bilder haben ein Ergebnis</target>
+        <source><ph id="0" equiv="count" disp="toReview"/> to review</source>
+        <target><ph id="0" equiv="count" disp="toReview"/> zu prüfen</target>
+      </segment>
+    </unit>
+    <unit id="1756695451081518783">
+      <segment state="translated">
+        <source>All pictures are decided or failed</source>
+        <target>Alle Bilder sind entschieden oder fehlgeschlagen</target>
       </segment>
     </unit>
     <unit id="8307679027029334656">
