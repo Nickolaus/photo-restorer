@@ -299,11 +299,22 @@ impl Run<'_> {
         self.log(format!("  {stage:<7} {}{msg}", item.rel));
     }
 
+    /// The image is through: write its manifest now, so nothing is lost if the process is killed.
+    /// A problem with the file is reported when the manifests are checked at the end of the run.
+    fn settle(&self, item: &Item, error: Option<&str>) {
+        let unfinished =
+            self.started.lock().expect("poisoned").get(item.id.as_str()) == Some(&true);
+        let m = manifest(self.cfg, item, error, unfinished);
+        let _ = write_json(&manifest_path(self.cfg, item), &m);
+    }
+
     fn fail(&self, item: &Item, e: String) {
         let first = e.lines().next().unwrap_or("");
         self.log(format!("  ERROR   {}: {first}", item.rel));
         let mut errors = self.errors.lock().expect("poisoned");
-        errors.insert(item.id.to_string(), e);
+        errors.insert(item.id.to_string(), e.clone());
+        drop(errors);
+        self.settle(item, Some(&e));
     }
 
     /// One stage for one image. A panic is an error of this image, not the end of the run.
@@ -379,6 +390,7 @@ impl Run<'_> {
             if self.stage("finish", &item, || self.finish(job)).is_some() {
                 self.set_unfinished(&item, false);
                 let n = self.done.fetch_add(1, Ordering::Relaxed) + 1;
+                self.settle(&item, None);
                 if n.is_multiple_of(10) || n == self.total {
                     self.log(format!("  -- {n}/{} done", self.total));
                 }
@@ -409,6 +421,10 @@ pub struct Manifest {
 const STEP_ORDER: [&str; 7] = [
     "dust", "inpaint", "denoise", "border", "color", "faces", "export",
 ];
+
+fn manifest_path(cfg: &Config, item: &Item) -> PathBuf {
+    cfg.manifest_dir.join(format!("{}.json", item.id))
+}
 
 fn sheet_path(cfg: &Config, item: &Item) -> PathBuf {
     cfg.review_dir
@@ -578,7 +594,7 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
     let mut with_warnings = Vec::new();
     for it in items {
         let id = it.id.as_str();
-        let path = cfg.manifest_dir.join(format!("{id}.json"));
+        let path = manifest_path(cfg, it);
         let error = errors.get(id).map(String::as_str);
         let unfinished = started.get(id).copied();
         // an interrupted run says nothing new about the images it did not get to

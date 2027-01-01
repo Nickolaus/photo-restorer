@@ -212,6 +212,56 @@ fn failures_end_with_1_and_conflicts_with_2() {
     assert!(phr(d, &["list"]).2.contains("a.jpg, a.png"));
 }
 
+/// Wait for a file that another process makes.
+fn wait_for(what: &str, found: impl Fn() -> bool) {
+    let t = std::time::Instant::now();
+    while !found() {
+        assert!(t.elapsed().as_secs() < 60, "no {what}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// `phr` in the background.
+fn start(dir: &Path, args: &[&str]) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_phr"))
+        .current_dir(dir)
+        .env_remove("PHR_CONFIG")
+        .env_remove("PHR_LOG")
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn a_killed_run_keeps_what_was_finished() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    for i in 0..30 {
+        slide(&d.join(format!("in/{i:02}.jpg")), i % 3);
+    }
+    config(d, "input_dir = \"in\"");
+    let manifests = || {
+        let files = std::fs::read_dir(d.join("manifest")).into_iter().flatten();
+        let names = files.filter_map(|e| e.ok()?.file_name().into_string().ok());
+        // not those that are still being written
+        names.filter(|n| n.ends_with(".json")).count()
+    };
+    let mut child = start(d, &["run"]);
+    wait_for("manifest", || manifests() >= 2);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let rows = ok_json(d, &["status", "--json"]);
+    let rows = rows.as_array().unwrap();
+    assert!((2..30).contains(&rows.len()), "{}", rows.len());
+    assert!(rows.iter().all(|r| r["status"] == "ok"), "{rows:?}");
+
+    let r = ok_json(d, &["run"]);
+    assert_eq!(r["ok"], 30);
+    assert!(r["cached"]["finish"].as_u64().unwrap() >= rows.len() as u64);
+}
+
 #[test]
 fn the_inbox_is_processed_once() {
     let t = tempfile::tempdir().unwrap();

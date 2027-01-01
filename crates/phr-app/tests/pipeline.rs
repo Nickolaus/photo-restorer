@@ -126,6 +126,31 @@ fn only_the_changed_stage_runs_again() {
 }
 
 #[test]
+fn an_image_has_its_manifest_before_the_run_ends() {
+    let e = env(&["a.jpg", "b.jpg", "c.jpg"], TELEA);
+    std::fs::write(e.dir.path().join("input/a.jpg"), "no picture").unwrap();
+    let states = std::sync::Mutex::new(Vec::new());
+    let opt = RunOptions {
+        force: false,
+        workers: 1,
+        cancel: Arc::default(),
+        // one worker: when the last picture is finished, the others are through
+        log: &|m| {
+            if m.contains("finish") && m.contains("c.jpg") {
+                let rows = phr_app::status::rows(&e.cfg.manifest_dir, false).unwrap();
+                *states.lock().unwrap() = rows.into_iter().map(|r| r.status).collect();
+            }
+        },
+        overview_dir: None,
+        free_space: &free_space,
+    };
+    run(&e.cfg, &Engine::new(&e.cfg), &e.items(), &opt);
+    let mut states = states.into_inner().unwrap();
+    states.sort();
+    assert_eq!(states, ["error", "ok"]);
+}
+
+#[test]
 fn a_cleaned_checkpoint_only_comes_back_if_it_is_needed() {
     let mut e = env(&["a.jpg"], TELEA);
     assert_eq!(e.run().ok, 1);
