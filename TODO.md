@@ -88,7 +88,7 @@ YuNet stays in any case: it protects faces from the dust step.
 
 - **Review:** no order by risk (warnings, large exposure change, deep trims, strong cast) and no command
   that adds an override for a picture.
-- **Progress:** no remaining time and no log file per run.
+- **Progress:** no remaining time, and the events of a run replace those of the run before.
 - **Black-and-white and toned pictures:** the gray balance removes an intended sepia tone. There is no
   detection, no gray output and no setting that keeps the tone.
 - **Duplicates and orientation:** nothing finds a slide that was scanned twice, sideways or mirrored.

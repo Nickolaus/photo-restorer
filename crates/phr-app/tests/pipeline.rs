@@ -1,6 +1,6 @@
 //! Whole runs without any model: caching, interrupted runs, damaged cache files and the backup.
 
-use phr_app::control::{forget_stop, request_stop};
+use phr_app::control::{events_file, forget_stop, request_stop};
 use phr_app::engine::Engine;
 use phr_app::items::{Item, discover};
 use phr_app::pipeline::{Manifest, RunOptions, Summary, free_space, run};
@@ -126,6 +126,41 @@ fn only_the_changed_stage_runs_again() {
     assert_eq!((s.ok, s.cached.gpu, s.cached.finish), (2, 2, 0));
 }
 
+/// The events of the last run.
+fn events(e: &Env) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(events_file(&e.cfg.work_dir)).unwrap();
+    let lines = text.lines().map(|l| serde_json::from_str(l).unwrap());
+    lines.collect()
+}
+
+#[test]
+fn the_events_tell_what_a_run_does() {
+    let e = env(&["a.jpg", "b.jpg"], TELEA);
+    std::fs::write(e.dir.path().join("input/b.jpg"), "no picture").unwrap();
+    for cached in [false, true] {
+        e.run();
+        let ev = events(&e);
+        assert_eq!(
+            (&ev[0]["event"], &ev[0]["images"]),
+            (&"run".into(), &2.into())
+        );
+        let images: Vec<_> = ev.iter().filter(|v| v["event"] == "image").collect();
+        assert_eq!(images.len(), 2);
+        assert_eq!(
+            (&images[0]["settled"], &images[1]["settled"]),
+            (&1.into(), &2.into())
+        );
+        assert!(images.iter().all(|v| v["manifest"] == true));
+        let failed = images.iter().find(|v| v["rel"] == "b.jpg").unwrap();
+        assert!(failed["result"] == "error" && failed["error"].is_string());
+        let done = |v: &&serde_json::Value| v["stage"] == "finish" && v["state"] == "done";
+        assert_eq!(ev.iter().find(done).unwrap()["cached"], cached);
+        let end = ev.last().unwrap();
+        assert_eq!((&end["event"], &end["ok"]), (&"end".into(), &1.into()));
+        assert_eq!(end["errors"], 1);
+    }
+}
+
 #[test]
 fn an_image_has_its_manifest_before_the_run_ends() {
     let e = env(&["a.jpg", "b.jpg", "c.jpg"], TELEA);
@@ -169,6 +204,7 @@ fn a_run_stops_on_request() {
     };
     let s = run(&e.cfg, &Engine::new(&e.cfg), &e.items(), &opt);
     assert!(s.interrupted && (1..9).contains(&s.ok), "{s:?}");
+    assert_eq!(events(&e).last().unwrap()["interrupted"], true);
     // the request was for that run only
     forget_stop(&e.cfg.work_dir).unwrap();
     assert_eq!(e.run().ok, 9);

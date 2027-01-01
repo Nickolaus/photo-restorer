@@ -29,7 +29,7 @@ pub mod prepare;
 mod space;
 
 use crate::awake::Awake;
-use crate::control;
+use crate::control::{self, EVENTS_VERSION, Events};
 use crate::engine::Engine;
 use crate::export::output_collisions;
 use crate::items::Item;
@@ -251,7 +251,10 @@ struct Run<'a> {
     /// images this run got to, and whether their result is missing or outdated
     started: Mutex<BTreeMap<String, bool>>,
     done: AtomicUsize,
+    /// Images with a result or an error, as the events count them.
+    settled: Mutex<usize>,
     total: usize,
+    events: Events,
 }
 
 impl Run<'_> {
@@ -298,15 +301,31 @@ impl Run<'_> {
             format!(" {:.1}s", t.elapsed().as_secs_f64())
         };
         self.log(format!("  {stage:<7} {}{msg}", item.rel));
+        self.events.send(
+            "stage",
+            json!({"stage": stage, "state": "done", "id": item.id, "rel": item.rel,
+                   "cached": cached, "seconds": secs(t)}),
+        );
     }
 
     /// The image is through: write its manifest now, so nothing is lost if the process is killed.
-    /// A problem with the file is reported when the manifests are checked at the end of the run.
+    /// If that fails, the check of the manifests at the end of the run tries again and reports it.
     fn settle(&self, item: &Item, error: Option<&str>) {
         let unfinished =
             self.started.lock().expect("poisoned").get(item.id.as_str()) == Some(&true);
         let m = manifest(self.cfg, item, error, unfinished);
-        let _ = write_json(&manifest_path(self.cfg, item), &m);
+        let written = write_json(&manifest_path(self.cfg, item), &m).is_ok();
+        let mut event =
+            json!({"id": item.id, "rel": item.rel, "result": "ok", "manifest": written});
+        if let Some(e) = error {
+            event["result"] = json!("error");
+            event["error"] = json!(e);
+        }
+        // locked until the event is written, so the numbers never go back
+        let mut settled = self.settled.lock().expect("poisoned");
+        *settled += 1;
+        event["settled"] = json!(*settled);
+        self.events.send("image", event);
     }
 
     fn fail(&self, item: &Item, e: String) {
@@ -325,6 +344,10 @@ impl Run<'_> {
         item: &Item,
         f: impl FnOnce() -> Result<T, String>,
     ) -> Option<T> {
+        self.events.send(
+            "stage",
+            json!({"stage": name, "state": "started", "id": item.id, "rel": item.rel}),
+        );
         let e = match catch_unwind(AssertUnwindSafe(f)) {
             Ok(Ok(v)) => return Some(v),
             // no error of this image: it is resumed later
@@ -539,6 +562,11 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
     let t_all = Instant::now();
     let _awake = Awake::new();
     let conflicts = conflicts(cfg, items);
+    let mut notes = Vec::new();
+    let events = Events::create(&cfg.work_dir).unwrap_or_else(|e| {
+        notes.push(format!("no progress events: {e}"));
+        Events::none()
+    });
     let run = Run {
         cfg,
         engine,
@@ -553,7 +581,9 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
         lama_batch: lama_batch(cfg, items),
         started: Mutex::default(),
         done: AtomicUsize::new(0),
+        settled: Mutex::new(0),
         total: items.len(),
+        events,
     };
     let workers = opt.workers.clamp(1, items.len().max(1));
     run.log(format!(
@@ -561,6 +591,11 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
         items.len(),
         engine.device.device
     ));
+    run.events.send(
+        "run",
+        json!({"version": EVENTS_VERSION, "pid": std::process::id(), "images": items.len(),
+               "workers": workers, "device": engine.device.device}),
+    );
     let space_warnings = run.space.warnings(opt.free_space);
     for w in &space_warnings {
         run.log(format!("[warn] {w}"));
@@ -590,7 +625,7 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
 
     let errors = run.errors.into_inner().expect("poisoned");
     let started = run.started.into_inner().expect("poisoned");
-    let mut notes = engine.notes();
+    notes.extend(engine.notes());
     notes.extend(space_warnings);
     let mut with_warnings = Vec::new();
     for it in items {
@@ -647,5 +682,10 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
     if let Err(e) = write_json(&cfg.review_dir.join("last_run.json"), &summary) {
         summary.notes.push(format!("summary: {e}"));
     }
+    run.events.send(
+        "end",
+        json!({"ok": summary.ok, "errors": summary.errors.len(), "seconds": summary.seconds,
+               "interrupted": summary.interrupted, "stopped": summary.stopped}),
+    );
     summary
 }

@@ -27,7 +27,7 @@ use crate::engine::Engine;
 use crate::export::output_base;
 use crate::items::{Item, discover_in};
 use crate::pipeline::{RunOptions, forget, run};
-use crate::util::{file_stamp, lock, read_json, write_json};
+use crate::util::{file_stamp, lock, now, read_json, write_json};
 use phr_core::config::{Config, path_within};
 use phr_core::glob::fold;
 use phr_io::sha256_file;
@@ -134,11 +134,6 @@ pub fn inbox_config(cfg: &Config) -> Result<Config, String> {
 /// A setting too large for a `Duration` means "forever".
 fn seconds(s: f64) -> Duration {
     Duration::try_from_secs_f64(s).unwrap_or(Duration::MAX)
-}
-
-fn now() -> String {
-    let now = jiff::Zoned::now();
-    now.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string()
 }
 
 /// Was the file last changed or created at least `min` ago? A date more than a day ahead comes from
@@ -1046,7 +1041,8 @@ mod tests {
         link_dir(&elsewhere, &work);
         picture(&lay.inbox.join("a.jpg"), 0.3);
         assert_eq!(once(&cfg).processed, 1);
-        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
+        let files = std::fs::read_dir(&elsewhere).unwrap().flatten();
+        assert_eq!(files.filter(|e| e.path().is_dir()).count(), 1);
 
         cfg.input_dir = None;
         std::fs::remove_dir_all(&lay.state).unwrap();

@@ -280,6 +280,8 @@ fn a_killed_run_keeps_what_was_finished() {
     let rows = rows.as_array().unwrap();
     assert!((2..30).contains(&rows.len()), "{}", rows.len());
     assert!(rows.iter().all(|r| r["status"] == "ok"), "{rows:?}");
+    let events = std::fs::read_to_string(d.join("work/run.events.jsonl")).unwrap();
+    assert!(!events.contains("\"end\""));
 
     // the lock ended with the process
     let r = ok_json(d, &["run"]);

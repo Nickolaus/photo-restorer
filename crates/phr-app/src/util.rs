@@ -24,6 +24,12 @@ pub fn key(parts: &serde_json::Value) -> String {
     phr_io::hash::sha256_bytes(parts.to_string().as_bytes())[..24].to_string()
 }
 
+/// The local time with its offset, as RFC 3339.
+pub(crate) fn now() -> String {
+    let now = jiff::Zoned::now();
+    now.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string()
+}
+
 /// Seconds since `t`, rounded for the records.
 pub fn secs(t: Instant) -> f64 {
     phr_core::metrics::round(t.elapsed().as_secs_f64(), 2)
