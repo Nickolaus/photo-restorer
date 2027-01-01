@@ -28,6 +28,7 @@ mod memory;
 pub mod prepare;
 mod space;
 
+use crate::awake::Awake;
 use crate::engine::Engine;
 use crate::export::output_collisions;
 use crate::items::Item;
@@ -519,6 +520,7 @@ fn lama_batch(cfg: &Config, items: &[Item]) -> usize {
 /// Process `items`. A problem with one image is recorded and does not stop the others.
 pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> Summary {
     let t_all = Instant::now();
+    let _awake = Awake::new();
     let conflicts = conflicts(cfg, items);
     let run = Run {
         cfg,

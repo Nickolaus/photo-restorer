@@ -1,7 +1,7 @@
 //! Use cases of photo-restorer: which images to process, the models and the device they run on,
 //! the pipeline, the written results, the review sheets and the inbox service.
-#![forbid(unsafe_code)]
 
+mod awake;
 pub mod engine;
 pub mod export;
 pub mod intake;

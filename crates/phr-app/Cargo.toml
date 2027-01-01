@@ -24,6 +24,9 @@ tracing.workspace = true
 ureq.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 toml.workspace = true
