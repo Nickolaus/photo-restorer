@@ -31,7 +31,7 @@ export class App {
   private readonly router = inject(Router);
 
   constructor() {
-    void this.store.reopen().then((open) => open && this.toReview());
+    void this.store.reopenSet().then((open) => open && this.toReview());
   }
 
   protected async change(): Promise<void> {

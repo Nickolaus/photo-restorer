@@ -65,6 +65,7 @@ mise run sample 20                                  # 20 pictures, spread over t
 | `output/` | the results as 16-bit TIFF and JPEG, in the same sub-folders as the originals, with their metadata and color profile (sRGB if they have no valid RGB one) |
 | `review/` | overview sheets, and per picture: before, after, the removed dust in red, a detail at 100 % |
 | `manifest/` | one JSON file per picture: settings, measured values, warnings |
+| `feedback/` | what you decided about single pictures in the desktop app, with the history; `phr clean` never deletes it |
 | `work/` | cache; `phr clean --all` shows its size, with `--yes` it is deleted |
 
 Results are named after the original without its extension. `phr run` therefore refuses a folder that
@@ -103,7 +104,9 @@ new result only if the settings have changed or the old result was deleted.
 ## Desktop app
 
 The app is in development. It opens a set that has a `config.toml` with an `input_dir`, starts and stops
-its runs, and compares before and after. Inboxes cannot be opened yet.
+its runs, and compares before and after. You approve or decline each result, or keep the original, which
+is then exported without restoring it. Runs, also those of `phr run`, leave approved results as they are.
+Inboxes cannot be opened yet.
 
 `mise run app` builds and opens it. A run goes on when the window is closed, and the app finds it again.
 On Linux, building needs the

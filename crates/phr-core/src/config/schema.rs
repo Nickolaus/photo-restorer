@@ -19,6 +19,8 @@ pub struct RawConfig {
     pub review_dir: PathBuf,
     /// one JSON per image: parameters, metrics, timings, warnings
     pub manifest_dir: PathBuf,
+    /// decisions and adjustments for single pictures, with their history
+    pub feedback_dir: PathBuf,
     pub models_dir: PathBuf,
     /// optional folder: verified, read-only copy of every original
     pub originals_backup: Option<PathBuf>,
@@ -44,6 +46,7 @@ impl Default for RawConfig {
             output_dir: "output".into(),
             review_dir: "review".into(),
             manifest_dir: "manifest".into(),
+            feedback_dir: "feedback".into(),
             models_dir: "models".into(),
             originals_backup: None,
             extensions: [".jpg", ".jpeg", ".tif", ".tiff", ".png"]

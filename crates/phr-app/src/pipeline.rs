@@ -31,7 +31,8 @@ mod space;
 use crate::awake::Awake;
 use crate::control::{self, EVENTS_VERSION, Events};
 use crate::engine::Engine;
-use crate::export::output_collisions;
+use crate::export::{files_in_use, output_collisions};
+use crate::feedback;
 use crate::items::Item;
 use crate::models::{self, Model};
 use crate::review;
@@ -139,6 +140,8 @@ pub struct Cached {
 #[derive(Debug, Serialize)]
 pub struct Summary {
     pub images: usize,
+    /// images left as they are, because their result is approved
+    pub approved: usize,
     /// images whose result is complete after this run
     pub ok: usize,
     /// their ids
@@ -155,7 +158,7 @@ pub struct Summary {
     pub tool_version: &'static str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
-    /// why the run ended early by itself: a drive is almost full
+    /// why the run ended early by itself: a drive is almost full, or its progress cannot be written
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -244,12 +247,15 @@ struct Run<'a> {
     fingerprints: Mutex<BTreeMap<&'static str, Option<String>>>,
     memory: Memory,
     space: Space,
-    /// set when a drive is almost full: no further image is started
+    /// why no further image is started: a drive is almost full, or nobody can see the progress
     stopped: OnceLock<String>,
     /// number of crops LaMa is opened for: the most any image wants
     lama_batch: usize,
     /// images this run got to, and whether their result is missing or outdated
     started: Mutex<BTreeMap<String, bool>>,
+    /// Images whose feedback could not be read. They may be approved, which only counts together with
+    /// their manifest, so that stays as it is.
+    unclear: Mutex<BTreeSet<String>>,
     done: AtomicUsize,
     /// Images with a result or an error, as the events count them.
     settled: Mutex<usize>,
@@ -266,6 +272,15 @@ impl Run<'_> {
         control::cancelled(&self.opt.cancel, &self.cfg.work_dir) || self.stopped.get().is_some()
     }
 
+    /// Start no further image. Returns the reason of the first image that stopped the run: as an
+    /// error of a stage it is none of the image, see [`Self::stage`].
+    fn stop(&self, why: String) -> String {
+        if self.stopped.set(why.clone()).is_ok() {
+            self.log(format!("  {why}"));
+        }
+        self.stopped.get().cloned().unwrap_or(why)
+    }
+
     /// Reserve disk space for the files of `item`, unless that is done. The error is the reason to
     /// stop the run: see [`Self::stage`].
     fn reserve_room(&self, item: &Item, room: &mut Option<Room>) -> Result<(), String> {
@@ -277,13 +292,7 @@ impl Run<'_> {
             }
             match reserved {
                 Ok(reserved) => *room = Some(reserved),
-                Err(why) => {
-                    if self.stopped.set(why.clone()).is_ok() {
-                        self.log(format!("  {why}"));
-                    }
-                    // the reason of the first image that stopped the run
-                    return Err(self.stopped.get().cloned().unwrap_or(why));
-                }
+                Err(why) => return Err(self.stop(why)),
             }
         }
         Ok(())
@@ -311,10 +320,19 @@ impl Run<'_> {
     /// The image is through: write its manifest now, so nothing is lost if the process is killed.
     /// If that fails, the check of the manifests at the end of the run tries again and reports it.
     fn settle(&self, item: &Item, error: Option<&str>) {
+        let unclear = self.unclear.lock().expect("poisoned");
+        if unclear.contains(item.id.as_str()) {
+            return self.send_settled(item, error, false);
+        }
+        drop(unclear);
         let unfinished =
             self.started.lock().expect("poisoned").get(item.id.as_str()) == Some(&true);
         let m = manifest(self.cfg, item, error, unfinished);
         let written = write_json(&manifest_path(self.cfg, item), &m).is_ok();
+        self.send_settled(item, error, written);
+    }
+
+    fn send_settled(&self, item: &Item, error: Option<&str>, written: bool) {
         let mut event =
             json!({"id": item.id, "rel": item.rel, "result": "ok", "manifest": written});
         if let Some(e) = error {
@@ -383,9 +401,31 @@ impl Run<'_> {
             if self.cancelled() {
                 break;
             }
-            let job = self.stage("prepare", &item, || self.prepare(item.clone()));
-            if let Some(job) = job {
-                let _ = next.send(job);
+            // somebody may have approved it since the run began
+            let job = self.stage("prepare", &item, || {
+                if !self.events.work() {
+                    // somebody could approve this picture now, and would not see that it changes
+                    let file = control::events_file(&self.cfg.work_dir);
+                    let why = format!("the progress cannot be written to {}", file.display());
+                    return Err(self.stop(why));
+                }
+                let approved = feedback::is_approved_at_start(self.cfg, &item);
+                if approved.is_err() {
+                    let mut unclear = self.unclear.lock().expect("poisoned");
+                    unclear.insert(item.id.to_string());
+                }
+                Ok(match approved? {
+                    true => None,
+                    false => Some(self.prepare(item.clone())?),
+                })
+            });
+            match job {
+                Some(Some(job)) => drop(next.send(job)),
+                Some(None) => {
+                    self.done.fetch_add(1, Ordering::Relaxed);
+                    self.send_settled(&item, None, true);
+                }
+                None => {}
             }
         }
     }
@@ -557,11 +597,19 @@ fn lama_batch(cfg: &Config, items: &[Item]) -> usize {
     steps.map(|s| s.inpaint.batch_size).max().unwrap_or(1)
 }
 
-/// Process `items`. A problem with one image is recorded and does not stop the others.
+/// Process `items`, except those whose result is approved. A problem with one image is recorded and
+/// does not stop the others.
 pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> Summary {
     let t_all = Instant::now();
     let _awake = Awake::new();
-    let conflicts = conflicts(cfg, items);
+    let mut conflicts = files_in_use(cfg, items);
+    conflicts.extend(self::conflicts(cfg, items));
+    let selected = items;
+    let items = selected.iter();
+    // feedback that cannot be read is an error of this image later on
+    let items = items.filter(|i| !matches!(feedback::approved_outputs(cfg, i), Ok(Some(_))));
+    let items: &[Item] = &items.cloned().collect::<Vec<_>>();
+    let approved = selected.len() - items.len();
     let mut notes = Vec::new();
     let events = Events::create(&cfg.work_dir).unwrap_or_else(|e| {
         notes.push(format!("no progress events: {e}"));
@@ -580,6 +628,7 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
         stopped: OnceLock::new(),
         lama_batch: lama_batch(cfg, items),
         started: Mutex::default(),
+        unclear: Mutex::default(),
         done: AtomicUsize::new(0),
         settled: Mutex::new(0),
         total: items.len(),
@@ -596,6 +645,9 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
         json!({"version": EVENTS_VERSION, "pid": std::process::id(), "images": items.len(),
                "workers": workers, "device": engine.device.device}),
     );
+    if approved > 0 {
+        run.log(format!("== {approved} approved image(s) stay as they are"));
+    }
     let space_warnings = run.space.warnings(opt.free_space);
     for w in &space_warnings {
         run.log(format!("[warn] {w}"));
@@ -625,16 +677,17 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
 
     let errors = run.errors.into_inner().expect("poisoned");
     let started = run.started.into_inner().expect("poisoned");
+    let unclear = run.unclear.into_inner().expect("poisoned");
     notes.extend(engine.notes());
     notes.extend(space_warnings);
     let mut with_warnings = Vec::new();
-    for it in items {
+    for it in selected {
         let id = it.id.as_str();
         let path = manifest_path(cfg, it);
         let error = errors.get(id).map(String::as_str);
         let unfinished = started.get(id).copied();
         // an interrupted run says nothing new about the images it did not get to
-        let earlier = (error.is_none() && unfinished.is_none())
+        let earlier = (error.is_none() && unfinished.is_none() || unclear.contains(id))
             .then(|| read_json::<Manifest>(&path))
             .flatten();
         let m = earlier.unwrap_or_else(|| {
@@ -648,7 +701,7 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
             with_warnings.push(m.id);
         }
     }
-    let ids: Vec<String> = items.iter().map(|i| i.id.to_string()).collect();
+    let ids: Vec<String> = selected.iter().map(|i| i.id.to_string()).collect();
     let (sheets, problems) = review::overview_sheets(
         opt.overview_dir.as_ref().unwrap_or(&cfg.review_dir),
         cfg.input_dir.as_deref(),
@@ -661,6 +714,7 @@ pub fn run(cfg: &Config, engine: &Engine, items: &[Item], opt: &RunOptions) -> S
     notes.extend(problems);
     let mut summary = Summary {
         images: items.len(),
+        approved,
         ok: run.done.into_inner(),
         finished: started
             .into_iter()

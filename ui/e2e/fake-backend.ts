@@ -11,6 +11,10 @@ export interface Fake {
   missing: boolean;
   /** A run does not get to its pictures for now. */
   slowStart: boolean;
+  /** Change one picture. */
+  change(id: string, to: Partial<Picture>): void;
+  /** Verdicts are only saved after this. */
+  verdicts: Promise<void> | undefined;
 }
 
 declare global {
@@ -29,6 +33,20 @@ export async function fakeBackend(
 ): Promise<void> {
   await page.addInitScript(
     ([total, finished, warnings]) => {
+      interface Args {
+        since: number;
+        id: string;
+        verdict: Picture['state'];
+        note: string | null;
+      }
+      const change = (id: string, to: Partial<Picture>) => {
+        revision++;
+        Object.assign(
+          pictures.find((p) => p.id === id)!,
+          to,
+          { revision },
+        );
+      };
       let revision = 1;
       const pictures: Picture[] = Array.from({ length: total }, (_, i) => ({
         id: `p${i}`,
@@ -37,6 +55,10 @@ export async function fakeBackend(
         warnings,
         error: null,
         version: null,
+        decided: false,
+        note: null,
+        changed_since_approval: false,
+        adjusted: false,
         revision,
       }));
       // results do not come in the order of the list
@@ -56,13 +78,15 @@ export async function fakeBackend(
       };
       const finish = (count: number) => {
         revision++;
+        for (const p of pictures.filter((p) => p.decided && p.state === 'waiting'))
+          Object.assign(p, { state: 'original-kept', revision });
         for (const i of order.splice(0, count)) {
           Object.assign(pictures[i], { state: 'to-review', version: 'v1', revision });
           run.settled++;
         }
       };
       finish(finished);
-      const commands: Record<string, (args: { since: number }) => unknown> = {
+      const commands: Record<string, (args: Args) => unknown> = {
         reopen_set: () => null,
         choose_set: () => ({ name: 'Slides 1974', config: 'config.toml' }),
         changes: ({ since }) => ({
@@ -76,6 +100,14 @@ export async function fakeBackend(
           if (window.fake.missing) throw new Error('no such file');
           return { width: 4000, height: 3000, tile_size: 512, max_level: 12 };
         },
+        // the next run exports the original
+        judge: ({ id, verdict, note }) =>
+          change(id, {
+            state: verdict === 'original-kept' ? 'waiting' : verdict,
+            decided: true,
+            note,
+          }),
+        reopen: ({ id }) => change(id, { state: 'to-review', decided: false, note: null }),
         start_run: () => void Object.assign(run, { active: true, ended: false }),
         stop_run: () => void Object.assign(run, { active: false, ended: true, interrupted: true }),
       };
@@ -83,11 +115,20 @@ export async function fakeBackend(
         revision++;
         for (const p of pictures) p.revision = revision;
       };
-      window.fake = { finish, report, missing: false, slowStart: false };
+      window.fake = {
+        finish,
+        report,
+        change,
+        missing: false,
+        slowStart: false,
+        verdicts: undefined,
+      };
       window.__TAURI_INTERNALS__ = {
         // as in the program, nothing of the page can be shared with the answer
-        invoke: async (name: string, args: { since: number }) =>
-          structuredClone(commands[name](args)),
+        invoke: async (name: string, args: Args) => {
+          if (name === 'judge') await window.fake.verdicts;
+          return structuredClone(commands[name](args));
+        },
         convertFileSrc: (path: string) => `http://phr.localhost/${path}`,
       };
     },

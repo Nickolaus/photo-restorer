@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 tracing.workspace = true
 ureq.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
@@ -29,7 +30,6 @@ windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-toml.workspace = true
 
 # examples are only built by default: these have tests
 [[example]]

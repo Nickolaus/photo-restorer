@@ -5,6 +5,7 @@ mod awake;
 pub mod control;
 pub mod engine;
 pub mod export;
+pub mod feedback;
 pub mod intake;
 pub mod items;
 pub mod models;

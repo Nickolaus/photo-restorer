@@ -1,7 +1,7 @@
 //! A user interface at work: `phr-service` with the real `phr` process.
 
 use phr_imaging::buffer::Rgb32;
-use phr_service::{Changes, Set, Side, State};
+use phr_service::{Changes, Set, Side, State, Verdict};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -162,6 +162,170 @@ fn an_open_set_follows_what_changes_around_it() {
     assert_eq!(now.pictures[0].state, State::Waiting);
 
     let config = format!("work_dir = \"elsewhere\"\n{CONFIG}");
+    std::fs::write(t.path().join("config.toml"), config).unwrap();
+    assert!(set.start_run().unwrap_err().contains("other folders"));
+}
+
+fn run(set: &Set) -> Changes {
+    let before = set.changes(0).run.started;
+    std::thread::sleep(Duration::from_millis(1100)); // the start is noted in seconds
+    set.start_run().unwrap();
+    wait(set, "end", |c| {
+        c.run.ended && c.run.started != before && !c.run.active
+    })
+}
+
+/// The results of a picture with their content.
+fn results(dir: &Path, path: &str) -> Vec<Vec<u8>> {
+    let base = dir.join("output").join(path);
+    let files = ["tif", "jpg"].map(|ext| base.with_extension(ext));
+    files.iter().map(|f| std::fs::read(f).unwrap()).collect()
+}
+
+#[test]
+fn decisions_survive_changed_settings_and_a_deleted_cache() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path();
+    let first = set(dir, 5);
+    let c = run(&first);
+    let p = &c.pictures;
+    let (id, version) = (
+        |i: usize| p[i].id.as_str(),
+        |i: usize| p[i].version.as_deref(),
+    );
+    let old: Vec<_> = p.iter().map(|p| results(dir, &p.path)).collect();
+
+    // nobody can approve a result they have not seen, or decline without a reason
+    let judge = |i, v, version, note| first.judge(id(i), "user", v, version, note);
+    assert!(
+        judge(0, Verdict::Approved, Some("old"), None)
+            .unwrap_err()
+            .contains("new result")
+    );
+    assert!(judge(1, Verdict::Rework, version(1), Some(" ")).is_err());
+    judge(0, Verdict::Approved, version(0), None).unwrap();
+    judge(1, Verdict::Rework, version(1), Some("too dark")).unwrap();
+    judge(2, Verdict::OriginalKept, None, None).unwrap();
+    judge(3, Verdict::Approved, version(3), None).unwrap();
+    first.reopen(id(3), "user").unwrap();
+    let table = |text: &str| text.parse().unwrap();
+    assert!(
+        first
+            .adjust(id(1), "user", table("color = { gama = 1.2 }"), "")
+            .is_err()
+    );
+    first
+        .adjust(id(1), "user", table("color = { gamma = 1.3 }"), "too dark")
+        .unwrap();
+    use State::*;
+    let states = |c: &Changes| c.pictures.iter().map(|p| p.state).collect::<Vec<_>>();
+    assert_eq!(
+        states(&first.changes(0)),
+        [Approved, Rework, Waiting, ToReview, ToReview]
+    );
+    drop(first);
+
+    // another base setting and no cache: everything would be made again
+    let config = CONFIG.replace("[steps]", "[steps]\ncolor = { gamma = 1.1 }");
+    std::fs::write(dir.join("config.toml"), config).unwrap();
+    std::fs::remove_dir_all(dir.join("work")).unwrap();
+    let again = open(dir);
+    let c = run(&again);
+    assert_eq!(c.run.images, 4);
+    assert_eq!(
+        states(&c),
+        [Approved, ToReview, OriginalKept, ToReview, ToReview]
+    );
+    assert_eq!(c.pictures[1].note.as_deref(), Some("too dark"));
+    assert!(c.pictures[1].adjusted && !c.pictures[0].changed_since_approval);
+    let new: Vec<_> = c.pictures.iter().map(|p| results(dir, &p.path)).collect();
+    assert!(old[0] == new[0], "the approved result was changed");
+    assert!((1..5).all(|i| old[i] != new[i]));
+
+    // the kept original only went through the export
+    let original = dir.join("Slides 1974").join(&c.pictures[2].path);
+    let (original, _) = phr_io::read_image(&original).unwrap();
+    let kept = dir
+        .join("output")
+        .join(&c.pictures[2].path)
+        .with_extension("tif");
+    let (kept, _) = phr_io::read_image(&kept).unwrap();
+    assert_eq!(kept.dims(), original.dims());
+    let differs = |x, y| (0..3).any(|i| (kept.px(x, y)[i] - original.px(x, y)[i]).abs() > 1e-4);
+    assert!(!(0..100).any(|i| differs(i * 7, i * 5)));
+}
+
+#[test]
+fn a_decision_does_not_swallow_the_news_of_a_run() {
+    let t = tempfile::tempdir().unwrap();
+    let set = set(t.path(), 2);
+    let c = run(&set);
+    let [a, b] = [0, 1].map(|i| &c.pictures[i]);
+    let manifest = t.path().join(format!("manifest/{}.json", b.id));
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replacen("\"ok\"", "\"error\"", 1)).unwrap();
+    let events = t.path().join("work/run.events.jsonl");
+    let mut events = std::fs::File::options().append(true).open(events).unwrap();
+    let event = format!(
+        "{{\"event\":\"image\",\"id\":\"{}\",\"rel\":\"b\"}}\n",
+        b.id
+    );
+    std::io::Write::write_all(&mut events, event.as_bytes()).unwrap();
+
+    set.judge(&a.id, "user", Verdict::Approved, a.version.as_deref(), None)
+        .unwrap();
+    let states = |c: Changes| c.pictures.iter().map(|p| p.state).collect::<Vec<_>>();
+    assert_eq!(
+        states(set.changes(c.revision)),
+        [State::Approved, State::Failed]
+    );
+}
+
+#[test]
+fn a_picture_that_a_run_starts_meanwhile_is_not_approved() {
+    let t = tempfile::tempdir().unwrap();
+    let set = set(t.path(), 1);
+    let p = &run(&set).pictures[0];
+    let cfg = phr_core::config::Config::load(&t.path().join("config.toml")).unwrap();
+    let running = phr_app::control::lock_cache(&cfg.work_dir).unwrap();
+    // the run reads the approval with this lock, after it told about the start
+    let lock = phr_app::feedback::lock_feedback(&cfg).unwrap();
+    std::thread::scope(|s| {
+        let verdict =
+            s.spawn(|| set.judge(&p.id, "user", Verdict::Approved, p.version.as_deref(), None));
+        std::thread::sleep(Duration::from_millis(300));
+        let events = t.path().join("work/run.events.jsonl");
+        let mut events = std::fs::File::options().append(true).open(events).unwrap();
+        let event = serde_json::json!({"event": "stage", "state": "started", "stage": "prepare",
+                                       "id": p.id, "rel": p.path});
+        std::io::Write::write_all(&mut events, format!("{event}\n").as_bytes()).unwrap();
+        // not only dropped: on Linux a process that another test starts has a copy for a moment
+        lock.unlock().unwrap();
+        assert!(
+            verdict
+                .join()
+                .unwrap()
+                .unwrap_err()
+                .contains("being restored")
+        );
+    });
+    running.unlock().unwrap();
+    assert_eq!(phr_app::feedback::load(&cfg, &p.id).unwrap(), None);
+}
+
+#[test]
+fn a_decision_can_be_taken_back_without_a_result() {
+    let t = tempfile::tempdir().unwrap();
+    let set = set(t.path(), 1);
+    let id = &set.changes(0).pictures[0].id;
+    set.judge(id, "user", Verdict::OriginalKept, None, None)
+        .unwrap();
+    let p = &set.changes(0).pictures[0];
+    assert!(p.version.is_none() && p.decided);
+    set.reopen(id, "user").unwrap();
+    assert!(!set.changes(0).pictures[0].decided);
+
+    let config = format!("feedback_dir = \"elsewhere\"\n{CONFIG}");
     std::fs::write(t.path().join("config.toml"), config).unwrap();
     assert!(set.start_run().unwrap_err().contains("other folders"));
 }

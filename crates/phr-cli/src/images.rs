@@ -3,6 +3,7 @@
 use crate::{CmdResult, Failure, Select, load, log, out, usage};
 use phr_app::control;
 use phr_app::engine::Engine;
+use phr_app::feedback::{self, with_feedback};
 use phr_app::intake::{self, Intake, Layout, inbox_config};
 use phr_app::items::{Item, discover, select, unused_overrides};
 use phr_app::pipeline::{self, RunOptions, conflicts};
@@ -119,6 +120,7 @@ pub fn run(
     given_workers: Option<NonZeroUsize>,
 ) -> CmdResult {
     let cfg = load(config)?;
+    let cfg = with_feedback(&cfg, &feedback::load_all(&cfg)?);
     let found = find(&cfg)?;
     if !found.conflicts.is_empty() {
         let list = Vec::from_iter(found.conflicts).join("\n  ");

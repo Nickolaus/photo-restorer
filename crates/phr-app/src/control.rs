@@ -160,9 +160,14 @@ impl Events {
         Ok(Self(Mutex::new(Some(File::create_new(path)?))))
     }
 
-    /// For a run whose events cannot be written. It goes on without them.
+    /// For a run whose events cannot be written. It starts no image.
     pub fn none() -> Self {
         Self(Mutex::new(None))
+    }
+
+    /// Was everything written so far?
+    pub fn work(&self) -> bool {
+        self.0.lock().expect("poisoned").is_some()
     }
 
     pub fn send(&self, event: &str, mut fields: Value) {

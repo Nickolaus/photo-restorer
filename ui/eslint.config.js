@@ -35,7 +35,14 @@ module.exports = defineConfig([
         {
           checkId: false,
           checkAttributes: true,
-          ignoreAttributes: ['svgIcon', 'matButton', 'aria-orientation', 'content'],
+          ignoreAttributes: [
+            'svgIcon',
+            'matButton',
+            'appearance',
+            'subscriptSizing',
+            'aria-orientation',
+            'content',
+          ],
         },
       ],
     },

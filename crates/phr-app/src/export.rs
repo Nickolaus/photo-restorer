@@ -1,11 +1,13 @@
 //! Write outputs: 16-bit TIFF master + JPEG with the original's ICC profile, or sRGB if it has none,
 //! metadata copied with ExifTool.
 
+use crate::feedback::approved_outputs;
 use crate::items::Item;
-use crate::util::outside_input;
+use crate::util::{outside_input, read_json};
 use phr_core::config::{Config, ExportParams, Steps, real_path};
 use phr_imaging::buffer::Rgb32;
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -59,26 +61,78 @@ fn upper(s: &str) -> String {
         .collect()
 }
 
-/// Groups of images that cannot all be written: they have the same output file, such as `a.jpg` and
-/// `a.tif` in one folder (outputs are named after the stem), or one needs a folder where another
-/// writes a file. Images with contradicting overrides are left out: they are never written. Names are compared case-insensitively, as on
-/// Windows, and links between output folders are followed.
-pub fn output_collisions(cfg: &Config, items: &[Item]) -> Vec<Vec<String>> {
-    let mut folders: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
-    let mut by_file: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+/// The same for all names of one file. `folders` remembers where the links lead.
+fn file_key(file: &Path, folders: &mut BTreeMap<PathBuf, PathBuf>) -> Option<PathBuf> {
+    let (folder, name) = (file.parent()?, file.file_name()?);
+    let real = folders
+        .entry(folder.to_path_buf())
+        .or_insert_with(|| real_path(folder));
+    Some(upper(&real.join(name).to_string_lossy()).into())
+}
+
+/// Images that would replace a file of another image's finished result, with the reason. Two images
+/// can want different files now and still meet, because the other one was written with other settings.
+/// It does not matter whether that result is approved: somebody can do so at any time.
+pub(crate) fn files_in_use(cfg: &Config, items: &[Item]) -> BTreeMap<String, String> {
+    let mut folders = BTreeMap::new();
+    let mut used = BTreeMap::new();
+    for f in std::fs::read_dir(&cfg.manifest_dir).into_iter().flatten() {
+        let m: Value = f
+            .ok()
+            .and_then(|f| read_json(&f.path()))
+            .unwrap_or_default();
+        let (Some(id), Some(rel)) = (m["id"].as_str(), m["source"]["rel"].as_str()) else {
+            continue;
+        };
+        for file in m["outputs"].as_array().into_iter().flatten() {
+            let file = Path::new(file.as_str().unwrap_or_default());
+            if let Some(key) = file_key(file, &mut folders) {
+                let owner = (id.to_string(), rel.to_string(), file.to_path_buf());
+                used.entry(key).or_insert_with(Vec::new).push(owner);
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
     for i in items {
         let Ok(steps) = cfg.steps_for(&i.rel) else {
             continue;
         };
-        for file in output_files(&output_base(cfg, i, &steps), &steps.export) {
-            let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else {
-                continue;
-            };
-            let real = folders
-                .entry(folder.to_path_buf())
-                .or_insert_with(|| real_path(folder));
-            let key = upper(&real.join(name).to_string_lossy());
-            by_file.entry(key.into()).or_default().insert(i.rel.clone());
+        let files = output_files(&output_base(cfg, i, &steps), &steps.export);
+        let keys = files.iter().filter_map(|f| file_key(f, &mut folders));
+        let owners = keys.filter_map(|k| used.get(&k)).flatten();
+        // the result of an original that is gone, for example renamed, can be replaced
+        let other = owners.into_iter().find(|(id, rel, file)| {
+            let original = cfg.input_dir.as_ref().map(|d| d.join(rel));
+            id != i.id.as_str() && file.is_file() && original.is_some_and(|o| o.is_file())
+        });
+        if let Some((_, rel, file)) = other {
+            let e = format!(
+                "{} is still the result of {rel}: run again when that one has a new result, or \
+                 delete the file",
+                file.display()
+            );
+            found.insert(i.rel.clone(), e);
+        }
+    }
+    found
+}
+
+/// Groups of images that cannot all be written: they have the same output file, such as `a.jpg` and
+/// `a.tif` in one folder (outputs are named after the stem), or one needs a folder where another
+/// writes a file. Images with contradicting overrides are left out: they are never written. Names are compared case-insensitively, as on
+/// Windows, and links between output folders are followed. An approved image keeps the files it has,
+/// whatever the configuration says now.
+pub fn output_collisions(cfg: &Config, items: &[Item]) -> Vec<Vec<String>> {
+    let mut folders: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    let mut by_file: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    for i in items {
+        let files = match (approved_outputs(cfg, i), cfg.steps_for(&i.rel)) {
+            (Ok(Some(files)), _) => files,
+            (_, Ok(steps)) => output_files(&output_base(cfg, i, &steps), &steps.export),
+            (_, Err(_)) => continue,
+        };
+        for key in files.iter().filter_map(|f| file_key(f, &mut folders)) {
+            by_file.entry(key).or_default().insert(i.rel.clone());
         }
     }
     // `a.jpg` writes the file `a.tif`, which `a.tif/b.jpg` needs as a folder
