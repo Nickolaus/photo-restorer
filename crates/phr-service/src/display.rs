@@ -141,9 +141,11 @@ fn read_full(files: &Files) -> Result<Rgb8, String> {
 fn key_of(name: &str, file: &Path) -> String {
     match phr_app::util::file_stamp(file) {
         Ok((size, time)) => format!("{name}/{size}/{time}"),
-        Err(_) => format!("{name}/missing"),
+        Err(_) => format!("{name}{MISSING}"),
     }
 }
+
+const MISSING: &str = "/missing";
 
 #[derive(Default)]
 pub struct Display {
@@ -272,7 +274,8 @@ impl Display {
             .map(Arc::new);
         let mut cache = self.cache.lock().expect("poisoned");
         cache.entries.retain(|(k, _)| k != key);
-        if made.is_ok() {
+        // a file that has just appeared has another key from now on
+        if made.is_ok() && !key.ends_with(MISSING) {
             cache.entries.push((key.to_string(), Some(made.clone())));
             cache.shrink();
         }
@@ -388,6 +391,17 @@ mod tests {
         assert_eq!(tiles(), before);
         std::fs::remove_file(&f.full).unwrap();
         assert!(d.tile(&key, &f, 3, 0, 0).is_err());
+    }
+
+    #[test]
+    fn nothing_is_kept_for_a_missing_file() {
+        let t = tempfile::tempdir().unwrap();
+        let d = Display::default();
+        let key = key_of("a", &t.path().join("none"));
+        // the run writes the file after its key was made
+        let made = d.once(&key, || Ok(Pyramid::new(Rgb8::new(4, 4))));
+        assert!(made.is_ok());
+        assert!(d.once(&key, || Err("read again".into())).is_err());
     }
 
     #[test]
