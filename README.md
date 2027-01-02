@@ -52,7 +52,8 @@ mise run sample 20                                  # 20 pictures, spread over t
 2. Change `config.toml` if something is off. [docs/tuning.md](docs/tuning.md) lists what to change for
    which problem. Then run the sample again.
 3. `mise run restore` processes everything. Ctrl+C or, from another terminal, `phr stop` stops it, and the
-   same command goes on later. The PC does not go to sleep by itself while it works.
+   same command goes on later. The PC does not go to sleep by itself while it works. On Linux this needs
+   `systemd-inhibit`; without it, turn off automatic sleep.
    It warns if the disk space will not be enough, and stops before a drive is full. To make room, delete
    the large files of the cache with `phr clean --yes`; the results stay. The same
    command then goes on with the rest. A finished picture needs its cache only if you change a setting:
