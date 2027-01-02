@@ -268,7 +268,7 @@ struct Open {
     cfg: Config,
     /// what was left out in the last cycle, to report it only once
     skipped: BTreeSet<String>,
-    _lock: std::fs::File,
+    _lock: control::Active,
 }
 
 impl Intake<'_> {
@@ -314,11 +314,8 @@ impl Intake<'_> {
     fn open(&self) -> Result<Open, String> {
         let cfg = inbox_config(self.cfg)?;
         let lay = Layout::create(root(self.cfg)?)?;
-        let lock = lock(
-            &lay.lock_file(),
-            "another phr is already working on this inbox",
-        )?;
-        control::forget_stop(&cfg.work_dir)?;
+        let busy = "another phr is already working on this inbox";
+        let lock = control::start(&cfg.work_dir, || lock(&lay.lock_file(), busy))?;
         Ok(Open {
             cfg,
             skipped: BTreeSet::new(),
@@ -1013,7 +1010,9 @@ mod tests {
             free_space: &crate::pipeline::free_space,
         };
         let mut open = intake.open().unwrap();
-        crate::util::tests::link_dir(&scans, &lay.state.join("work"));
+        let work = lay.state.join("work");
+        std::fs::remove_dir_all(&work).unwrap();
+        crate::util::tests::link_dir(&scans, &work);
         picture(&lay.inbox.join("a.jpg"), 0.3);
         assert!(intake.cycle(&mut open).is_err());
         assert!(original.exists() && lay.inbox.join("a.jpg").exists());

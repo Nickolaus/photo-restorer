@@ -230,8 +230,12 @@ fn only_one_phr_works_with_a_cache() {
     }
     ok(d, &["clean"]);
     ok(d, &["status"]);
+    // `phr clean` or `phr review` holds that lock, and neither can be asked to stop
+    assert!(ok(d, &["stop"]).contains("nothing is running"));
+    let active = std::fs::File::open(d.join("work/run.active")).unwrap();
+    active.lock().unwrap();
     assert!(ok(d, &["stop"]).contains("stopping"));
-    drop(lock);
+    drop((lock, active));
     // nobody answered that request: it must not stop the next run
     assert_eq!(ok_json(d, &["run"])["ok"], 1);
 }

@@ -48,6 +48,11 @@ pub fn file_stamp(p: &Path) -> std::io::Result<(u64, i128)> {
 /// Lock a file, which is created if needed, or fail with the message `busy`. The lock ends when the
 /// file is dropped or with the process, however that ends.
 pub fn lock(path: &Path, busy: &str) -> Result<File, String> {
+    try_lock(path)?.ok_or_else(|| format!("{busy} ({})", path.display()))
+}
+
+/// Like [`lock`], but `None` if another process holds the lock.
+pub(crate) fn try_lock(path: &Path) -> Result<Option<File>, String> {
     let file = File::options()
         .create(true)
         .truncate(false)
@@ -55,8 +60,8 @@ pub fn lock(path: &Path, busy: &str) -> Result<File, String> {
         .open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(format!("{busy} ({})", path.display())),
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
     }
 }

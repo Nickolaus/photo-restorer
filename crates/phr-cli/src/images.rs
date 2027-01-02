@@ -131,8 +131,7 @@ pub fn run(
     if items.is_empty() {
         return Err(usage("no images selected"));
     }
-    let _lock = control::lock_cache(&cfg.work_dir)?;
-    control::forget_stop(&cfg.work_dir)?;
+    let _lock = control::start(&cfg.work_dir, || control::lock_cache(&cfg.work_dir))?;
     let cancel = cancel_flag();
     let engine = Engine::new(&cfg);
     let opt = RunOptions {
@@ -186,17 +185,10 @@ pub fn watch(config: &Path, once: bool, given_workers: Option<NonZeroUsize>) -> 
 
 /// Ask the `phr run` or `phr watch` of this config to stop.
 pub fn stop(config: &Path, inbox: bool) -> CmdResult {
-    let original = load(config)?;
-    let work = load_target(config, inbox)?.work_dir;
-    let busy = match &original.inbox_root {
-        Some(root) if uses_inbox(&original, inbox) => Layout::new(root).lock_file(),
-        _ => control::lock_file(&work),
-    };
-    if !busy.is_file() || lock(&busy, "").is_ok() {
+    if !control::stop(&load_target(config, inbox)?.work_dir)? {
         out("nothing is running");
         return Ok(0);
     }
-    control::request_stop(&work)?;
     out("stopping after the images in progress; finished work is kept");
     Ok(0)
 }
